@@ -125,7 +125,7 @@
           <p class="auth-subtitle">{{ t('auth.subtitle') }}</p>
 
           <div class="alert alert-info">
-            <strong>GitHub:</strong> awadwd / arknights-authorization-series-mirror<br>
+            <strong>GitHub:</strong> awadwd / arknights-authorization-data<br>
             <strong>GitCode:</strong> huangjinzhou1 / ArknightsAuthorization_Series
           </div>
 
@@ -566,7 +566,7 @@
         <div class="footer-section">
           <span class="footer-title">{{ t('nav.about') }}</span>
           <p class="footer-note">{{ t('footer.protection') }}</p>
-          <a class="footer-link" href="https://github.com/awadwd/arknights-authorization-series-mirror" target="_blank">
+          <a class="footer-link" href="https://github.com/awadwd/arknights-authorization-data" target="_blank">
             {{ t('nav.githubTitle') }}
           </a>
         </div>
@@ -710,7 +710,7 @@ export default {
       isRepoReady: localStorage.getItem('repoReady') === 'true',
       repoSource: localStorage.getItem('repoSource') || 'github',
       repoConfigs: {
-        github: { owner: 'awadwd', repo: 'arknights-authorization-series-mirror', branch: 'dev' },
+        github: { owner: 'awadwd', repo: 'arknights-authorization-data', branch: 'dev' },
         gitcode: { owner: 'huangjinzhou1', repo: 'ArknightsAuthorization_Series', branch: 'dev' }
       },
 
@@ -809,11 +809,11 @@ export default {
 
     manualCommandsText() {
       return `# ArknightsAuthorization_Series — Manual Git Workflow
-# Base: awadwd/arknights-authorization-series-mirror
+# Base: awadwd/arknights-authorization-data
 
 # Step 1: Clone the repository
-git clone https://github.com/awadwd/arknights-authorization-series-mirror.git
-cd arknights-authorization-series-mirror
+git clone https://github.com/awadwd/arknights-authorization-data.git
+cd arknights-authorization-data
 
 # Step 2: Create a new branch for your changes
 git checkout -b update/${this.activeFile.replace('.json','')}-${Date.now()}
@@ -832,7 +832,7 @@ git push origin update/${this.activeFile.replace('.json','')}-${Date.now()}
 # Target branch: dev — main is protected!
 
 # Edit file directly via GitHub web interface:
-# https://github.com/awadwd/arknights-authorization-series-mirror/edit/dev/${this.activeFile}`
+# https://github.com/awadwd/arknights-authorization-data/edit/dev/${this.activeFile}`
     },
   },
 

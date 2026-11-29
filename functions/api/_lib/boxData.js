@@ -15,22 +15,22 @@
 //
 // 所以顺序是：Raw（实时）→ fastly CDN（多数情况比 cdn 新）→ gitcode 源仓 → cdn 兜底。
 export const UPSTREAM_MIRROR =
-  'https://raw.githubusercontent.com/awadwd/arknights-authorization-series-mirror/main/Box_Id.json';
+  'https://raw.githubusercontent.com/awadwd/arknights-authorization-data/main/Box_Id.json';
 export const UPSTREAM_FASTLY =
-  'https://fastly.jsdelivr.net/gh/awadwd/arknights-authorization-series-mirror@main/Box_Id.json';
+  'https://fastly.jsdelivr.net/gh/awadwd/arknights-authorization-data@main/Box_Id.json';
 export const UPSTREAM =
   'https://raw.gitcode.com/huangjinzhou1/ArknightsAuthorization_Series/raw/main/Box_Id.json';
 export const UPSTREAM_CDN =
-  'https://cdn.jsdelivr.net/gh/awadwd/arknights-authorization-series-mirror@main/Box_Id.json';
+  'https://cdn.jsdelivr.net/gh/awadwd/arknights-authorization-data@main/Box_Id.json';
 
 const BOX_UPSTREAMS = [UPSTREAM_MIRROR, UPSTREAM_FASTLY, UPSTREAM, UPSTREAM_CDN];
 
 // 千岛第三方市价：单独一个文件，和 Box_Id.json 的参考价并行
 export const PRICE_META_URLS = [
-  'https://raw.githubusercontent.com/awadwd/arknights-authorization-series-mirror/main/Price_Meta.json',
-  'https://fastly.jsdelivr.net/gh/awadwd/arknights-authorization-series-mirror@main/Price_Meta.json',
+  'https://raw.githubusercontent.com/awadwd/arknights-authorization-data/main/Price_Meta.json',
+  'https://fastly.jsdelivr.net/gh/awadwd/arknights-authorization-data@main/Price_Meta.json',
   'https://raw.gitcode.com/huangjinzhou1/ArknightsAuthorization_Series/raw/main/Price_Meta.json',
-  'https://cdn.jsdelivr.net/gh/awadwd/arknights-authorization-series-mirror@main/Price_Meta.json',
+  'https://cdn.jsdelivr.net/gh/awadwd/arknights-authorization-data@main/Price_Meta.json',
 ];
 
 // 上次成功的源排到最前面。国内网络对 raw.githubusercontent 经常连不上，

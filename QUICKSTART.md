@@ -195,7 +195,7 @@ arknightstoolWorkspace/
 ## 🆘 Getting Help
 
 1. **Check README.md** - Full documentation
-2. **GitHub Issues** - https://github.com/awadwd/arknights-authorization-series-mirror/issues
+2. **GitHub Issues** - https://github.com/awadwd/arknights-authorization-data/issues
 3. **GitCode Mirror** - https://gitcode.com/huangjinzhou1/ArknightsAuthorization_Series/issues
 
 ---
