@@ -11,7 +11,7 @@ export const KC_TABLES = [
 
 const KNOW_CLOUD_BASE = "https://21680db9b1362913357c.myminapp.com/hserve/v2.2";
 const KNOW_CLOUD_CLIENT_ID = "21680db9b1362913357c";
-const EDITOR_REPO = { owner: 'awadwd', repo: 'ArknightsAuthorizationSeriesdata_editor', branch: 'master' };
+const EDITOR_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor', branch: 'master' };
 const KC_DATA_PATH = 'functions/api/kc-data.js';
 
 function utf8ToBase64(str) {

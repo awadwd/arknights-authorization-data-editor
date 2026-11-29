@@ -2,7 +2,7 @@
 import { getAppConfig } from './_lib/appConfig.js';
 
 // 反馈存储仓库固定为部署仓库自身（即本 Pages 项目对应的 GitHub 仓库）
-const FEEDBACK_REPO = { owner: 'awadwd', repo: 'ArknightsAuthorizationSeriesdata_editor' };
+const FEEDBACK_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor' };
 
 export async function onRequestPost(context) {
   try {

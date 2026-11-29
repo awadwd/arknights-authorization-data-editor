@@ -24,7 +24,7 @@ app.use(bodyParser.json());
 
 const REPO_CONFIG = {
   owner: 'awadwd',
-  repo: 'ArknightsAuthorization_Series-mirror',
+  repo: 'arknights-authorization-series-mirror',
   branch: 'dev'
 };
 

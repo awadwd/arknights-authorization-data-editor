@@ -35,7 +35,7 @@ export async function onRequestPut(context) {
     
     const cleanToken = githubToken.trim();
     const repoOwner = 'awadwd';
-    const repoName = 'ArknightsAuthorizationSeriesdata_editor';
+    const repoName = 'arknights-authorization-data-editor';
     const filePath = 'feedback.json';
     
     // 1. 读取现有的feedback.json

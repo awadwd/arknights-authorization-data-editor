@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         千岛行情采集 → 通行证工具编辑器
-// @namespace    https://github.com/awadwd/ArknightsAuthorizationSeriesdata_editor
+// @namespace    https://github.com/awadwd/arknights-authorization-data-editor
 // @version      1.3.0
 // @description  在千岛（qiandao.com）页面里自动收集明日方舟通行证的市价，一键复制或直接上传到编辑器，省掉 F12 粘贴
 // @author       awadwd
@@ -564,7 +564,7 @@
 
   /* ---------------- 干员名单 + 自动搜索 ---------------- */
   // Box_Id.json 走 jsdelivr 镜像（带 CORS，公开可读），拿到 92 个盒号 × 每盒 10 个干员
-  var ROSTER_URL = 'https://cdn.jsdelivr.net/gh/awadwd/ArknightsAuthorization_Series-mirror@main/Box_Id.json';
+  var ROSTER_URL = 'https://cdn.jsdelivr.net/gh/awadwd/arknights-authorization-series-mirror@main/Box_Id.json';
   var LS_ROSTER = 'qd_roster_v1';
   var rosterCache = null;   // [{ boxId, names: [] }]
 

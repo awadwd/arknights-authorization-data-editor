@@ -30,7 +30,7 @@ Arknights Tool Editor
 
 bash
 
-运行 # 克隆GitHub镜像仓库 git clone https://github.com/awadwd/ArknightsAuthorization_Series-mirror.git cd ArknightsAuthorization_Series-mirror/arknightstoolWorkspace
+运行 # 克隆GitHub镜像仓库 git clone https://github.com/awadwd/arknights-authorization-series-mirror.git cd arknights-authorization-series-mirror/arknightstoolWorkspace
 
 ### 第二步：安装依赖包
 
@@ -149,7 +149,7 @@ plaintext arknightstoolWorkspace/ ├── server/ # Node.js后端服务 │ �
 
 遇到程序 bug 或疑问可通过以下渠道反馈：
 
-* GitHub 议题：[https://github.com/awadwd/ArknightsAuthorization_Series-mirror/issues](https://link.wtturl.cn/?target=https%3A%2F%2Fgithub.com%2Fawadwd%2FArknightsAuthorization_Series-mirror%2Fissues&scene=im&aid=497858&lang=zh "autolink")
+* GitHub 议题：[https://github.com/awadwd/arknights-authorization-series-mirror/issues](https://link.wtturl.cn/?target=https%3A%2F%2Fgithub.com%2Fawadwd%2Farknights-authorization-series-mirror%2Fissues&scene=im&aid=497858&lang=zh "autolink")
 * GitCode 镜像议题：[https://gitcode.com/huangjinzhou1/ArknightsAuthorization_Series/issues](https://link.wtturl.cn/?target=https%3A%2F%2Fgitcode.com%2Fhuangjinzhou1%2FArknightsAuthorization_Series%2Fissues&scene=im&aid=497858&lang=zh "autolink")
 
 ---

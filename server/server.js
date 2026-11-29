@@ -62,7 +62,7 @@ if (!fs.existsSync(CONFIG_FILE)) {
       },
       github: {
         owner: process.env.GITHUB_REPO_OWNER || 'awadwd',
-        name: process.env.GITHUB_REPO_NAME || 'ArknightsAuthorization_Series-mirror'
+        name: process.env.GITHUB_REPO_NAME || 'arknights-authorization-series-mirror'
       }
     },
     targetBranch: process.env.TARGET_BRANCH || 'dev',

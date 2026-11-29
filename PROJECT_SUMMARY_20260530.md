@@ -99,7 +99,7 @@ npm start
 为无法运行Web应用的用户提供的手动Git命令：
 ```bash
 # 克隆仓库
-git clone https://github.com/awadwd/ArknightsAuthorization_Series-mirror.git
+git clone https://github.com/awadwd/arknights-authorization-series-mirror.git
 
 # 创建分支（严禁使用main）
 git checkout -b edit-filename-$(date +%s)
@@ -153,7 +153,7 @@ arknightstoolWorkspace/
 
 - **前端应用**: http://localhost:5173
 - **后端API**: http://localhost:3000
-- **GitHub仓库**: https://github.com/awadwd/ArknightsAuthorization_Series-mirror
+- **GitHub仓库**: https://github.com/awadwd/arknights-authorization-series-mirror
 - **GitCode镜像**: https://gitcode.com/huangjinzhou1/ArknightsAuthorization_Series
 
 ---
