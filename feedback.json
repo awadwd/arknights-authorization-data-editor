@@ -295,5 +295,19 @@
       "reviewTime": "2026-08-31T13:53:29.405Z",
       "reason": "不符合收录原则"
     }
+  },
+  {
+    "boxId": "34.0",
+    "type": "数据错误",
+    "modifyData": {
+      "replicate": "未复刻"
+    },
+    "references": [],
+    "description": "",
+    "contact": "",
+    "status": "pending",
+    "createTime": "2026-12-01T11:55:27.895Z",
+    "privacyAgreed": true,
+    "id": 1796126127895
   }
 ]
