@@ -319,10 +319,23 @@
     "references": [],
     "description": "",
     "contact": "",
-    "status": "pending",
+    "status": "approved",
     "createTime": "2026-12-01T11:55:55.739Z",
     "privacyAgreed": true,
-    "id": 1796126155739
+    "id": 1796126155739,
+    "reviewInfo": {
+      "reviewer": "awadwd",
+      "reviewTime": "2026-12-02T10:00:55.789Z",
+      "reason": "",
+      "prUrl": "https://github.com/awadwd/arknights-authorization-data/pull/30",
+      "diffs": [
+        {
+          "path": "replicate",
+          "before": "true",
+          "after": "true"
+        }
+      ]
+    }
   },
   {
     "boxId": "通行喵",
