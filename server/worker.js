@@ -9,7 +9,7 @@ const corsHeaders = {
 
 const REPO_CONFIG = {
   owner: 'awadwd',
-  repo: 'ArknightsAuthorization_Series-mirror',
+  repo: 'arknights-authorization-data',
   branch: 'dev'
 };
 

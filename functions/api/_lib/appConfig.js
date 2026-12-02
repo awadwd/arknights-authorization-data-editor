@@ -6,7 +6,7 @@ export const DEFAULT_CONFIG = {
   repoConfigs: {
     github: {
       owner: 'awadwd',
-      repo: 'ArknightsAuthorization_Series-mirror',
+      repo: 'arknights-authorization-data',
       branch: 'dev',
     },
     gitcode: {

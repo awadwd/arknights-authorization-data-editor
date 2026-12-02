@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         千岛行情采集 → 通行证工具编辑器
-// @namespace    https://github.com/awadwd/ArknightsAuthorizationSeriesdata_editor
+// @namespace    https://github.com/awadwd/arknights-authorization-data-editor
 // @version      1.3.0
 // @description  在千岛（qiandao.com）页面里自动收集明日方舟通行证的市价，一键复制或直接上传到编辑器，省掉 F12 粘贴
 // @author       awadwd
@@ -563,8 +563,25 @@
   }
 
   /* ---------------- 干员名单 + 自动搜索 ---------------- */
-  // Box_Id.json 走 jsdelivr 镜像（带 CORS，公开可读），拿到 92 个盒号 × 每盒 10 个干员
-  var ROSTER_URL = 'https://cdn.jsdelivr.net/gh/awadwd/ArknightsAuthorization_Series-mirror@main/Box_Id.json';
+  // Box_Id.json 走 jsDelivr（带 CORS，公开可读），拿到盒号 × 每盒 10 个干员。
+  // 坑：数据仓体积已超过 jsDelivr 的 50MB 整仓上限，cdn.jsdelivr.net 会直接 403
+  //（"Package size exceeded the configured limit of 50 MB"），所以主用 fastly 节点，raw 兜底。
+  var ROSTER_URLS = [
+    'https://fastly.jsdelivr.net/gh/awadwd/arknights-authorization-data@main/Box_Id.json',
+    'https://raw.githubusercontent.com/awadwd/arknights-authorization-data/main/Box_Id.json'
+  ];
+
+  function fetchRoster() {
+    return fetch(ROSTER_URLS[0], { cache: 'force-cache' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).catch(function () {
+      return fetch(ROSTER_URLS[1]).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      });
+    });
+  }
   var LS_ROSTER = 'qd_roster_v1';
   var rosterCache = null;   // [{ boxId, names: [] }]
 
@@ -577,10 +594,7 @@
       fillBoxOptions();
       return Promise.resolve(rosterCache);
     }
-    return fetch(ROSTER_URL, { cache: 'force-cache' }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
-    }).then(function (arr) {
+    return fetchRoster().then(function (arr) {
       if (!Array.isArray(arr)) throw new Error('Box_Id.json 格式不对');
       rosterCache = arr.map(function (b) {
         var names = [];

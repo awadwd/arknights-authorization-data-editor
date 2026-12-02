@@ -37,7 +37,7 @@ export async function onRequest(context) {
 
   const cfg = await getAppConfig(env);
   const repoConfigs = (cfg && cfg.repoConfigs) || {};
-  const gh = repoConfigs.github || { owner: 'awadwd', repo: 'ArknightsAuthorization_Series-mirror', branch: 'dev' };
+  const gh = repoConfigs.github || { owner: 'awadwd', repo: 'arknights-authorization-data', branch: 'dev' };
   const gc = repoConfigs.gitcode || { owner: 'huangjinzhou1', repo: 'ArknightsAuthorization_Series', branch: 'dev' };
 
   try {

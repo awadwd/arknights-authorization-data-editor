@@ -13,7 +13,7 @@ import { verifyRequest } from '../_lib/auth.js';
 import { getRepoFile, putFile } from '../_lib/gh.js';
 import { resolveTarget, readFile, commitAndOpenPR } from '../_lib/repoWrite.js';
 
-const EDITOR_REPO = { owner: 'awadwd', repo: 'ArknightsAuthorizationSeriesdata_editor', branch: 'master' };
+const EDITOR_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor', branch: 'master' };
 const BOX_FILE = 'Box_Id.json';
 
 function cors() {
