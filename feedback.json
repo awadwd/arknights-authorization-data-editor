@@ -323,5 +323,19 @@
     "createTime": "2026-12-01T11:55:55.739Z",
     "privacyAgreed": true,
     "id": 1796126155739
+  },
+  {
+    "boxId": "通行喵",
+    "type": "数据错误",
+    "modifyData": {
+      "replicate": "未复刻"
+    },
+    "references": [],
+    "description": "",
+    "contact": "",
+    "status": "pending",
+    "createTime": "2026-12-02T09:59:13.331Z",
+    "privacyAgreed": true,
+    "id": 1796205553331
   }
 ]
