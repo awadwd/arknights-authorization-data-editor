@@ -36,7 +36,9 @@ export async function onRequestPost(context) {
 
     // 没有盒号的「非数据类」反馈（问题反馈/功能建议）也收：
     // 审核端看到 modifyData 为空会走人工处理，不会去改 Box_Id.json。
-    const NON_DATA_TYPES = ['问题反馈', '功能建议', '使用问题', '功能异常', '条码缺失', '其他'];
+    // 这些类型允许没有盒号（扫码查不到条码时用户本来就不知道是哪一盒）
+    const NON_DATA_TYPES = ['问题反馈', '功能建议', '使用问题', '功能异常',
+      '条码缺失', '条码错误', '条码问题', '其他'];
 
     // 验证必要字段
     if (!feedback || !String(feedback.type || '').trim()) {
@@ -368,6 +370,14 @@ function buildFeedbackHtml(fb, origin) {
   const c = fb.client || {};
   row('来源', [c.region, c.ipMasked].filter(Boolean).join(' · '));
 
+  // 图片：条码照片 / 错误截图是条码类反馈的关键证据，推送里直接给链接
+  // 客户端历史字段叫 images，新字段叫 photos，两个都认
+  const photos = (Array.isArray(fb.photos) ? fb.photos : (Array.isArray(fb.images) ? fb.images : [])).filter(Boolean);
+  const photoHtml = photos.length
+    ? '<div style="margin-top:8px">照片：' + photos.map((u, i) =>
+        '<a href="' + esc(u) + '" style="color:#7c6af0;margin-right:8px">图' + (i + 1) + '</a>').join('') + '</div>'
+    : '';
+
   const modify = fb.modifyData && typeof fb.modifyData === 'object' ? fb.modifyData : {};
   const diffs = Object.keys(modify).map((k) => {
     const v = modify[k];
@@ -385,7 +395,7 @@ function buildFeedbackHtml(fb, origin) {
     '<div style="font-weight:700;font-size:16px;margin-bottom:6px">收到一条新反馈</div>' +
     '<table style="border-collapse:collapse;font-size:13px">' + rows.join('') + '</table>' +
     (diffs ? '<div style="margin-top:8px">改动：<ul style="margin:4px 0 0 18px;padding:0">' + diffs + '</ul></div>' : '') +
-    desc +
+    desc + photoHtml +
     '<div style="margin-top:12px"><a href="' + esc(origin) + '/" style="color:#7c6af0">打开审核后台</a>' +
     '<span style="color:#98a2b3"> · 工单 #' + esc(fb.id) + '</span></div>' +
     '</div>';
