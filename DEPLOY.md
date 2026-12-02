@@ -178,3 +178,41 @@ npm run dev
 3. 设置 `VITE_API_BASE_URL` 指向 Railway 后端
 
 Railway 免费版：500小时/月，足够个人使用。
+
+---
+
+## 通知与客户端版本（2026-12 新增）
+
+### 1. 新反馈工单推微信（PushPlus）
+
+`POST /api/feedback` 把工单写进 `feedback.json` 之后，会**顺手推一条微信**给管理员：
+
+- 内容：类型 / 盒号 / 提交人 / 时间 / 改动列表 / 说明 + 审核后台链接
+- 去重：同一条工单 15 分钟内只推一次（客户端重试不会刷屏）
+- 推送失败**不影响**用户侧「提交成功」，只会在响应里带 `notified: false`
+
+token 有两种配法，**环境变量优先**：
+
+| 方式 | 位置 |
+|---|---|
+| 环境变量 | Cloudflare Pages → Settings → Environment variables → 添加 `PUSHPLUS_TOKEN` |
+| KV 配置 | 后台「配置管理 → 通知（PushPlus）」填 token 并保存 |
+
+配好之后在同一个面板点「发一条测试消息」即可验证，不用等真实反馈。
+关掉「新反馈推送」开关就只存工单、不推微信。
+
+### 2. 客户端版本更新弹窗
+
+`GET /api/app/version` 返回：
+
+```json
+{ "ok": true, "latest": "1.50.56", "minVersion": "1.50.40",
+  "force": false, "notes": ["修复扫码查盒条码缺失"], "releasedAt": "2026-12-02" }
+```
+
+数据来自 KV 配置 `appVersion`，在后台「配置管理 → 客户端版本」里改，**改完 1 分钟内生效**。
+
+- `latest` 留空 = 不检查，客户端不会误报
+- 本地版本 < `latest` → 小程序启动弹「发现新版本」，展示 `notes`
+- 本地版本 < `minVersion` 或 `force: true` → 弹窗只剩「立即更新」
+- 真正的升级动作仍由平台自己完成（小程序 `applyUpdate` / Android 下载 apk）

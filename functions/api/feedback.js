@@ -1,5 +1,6 @@
 // 反馈 API - 接收用户反馈并保存到 GitHub（反馈仓库 = 部署仓库自身）
 import { getAppConfig } from './_lib/appConfig.js';
+import { pushAdmin, esc } from './_lib/pushplus.js';
 
 // 反馈存储仓库固定为部署仓库自身（即本 Pages 项目对应的 GitHub 仓库）
 const FEEDBACK_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor' };
@@ -9,8 +10,12 @@ export async function onRequestPost(context) {
     const { request, env } = context;
     const feedback = await request.json();
 
+    // 没有盒号的「非数据类」反馈（问题反馈/功能建议）也收：
+    // 审核端看到 modifyData 为空会走人工处理，不会去改 Box_Id.json。
+    const NON_DATA_TYPES = ['问题反馈', '功能建议', '使用问题', '功能异常', '其他'];
+
     // 验证必要字段
-    if (!feedback.boxId || !feedback.type) {
+    if (!feedback || !String(feedback.type || '').trim()) {
       return new Response(JSON.stringify({
         success: false,
         error: '缺少必要字段'
@@ -21,6 +26,22 @@ export async function onRequestPost(context) {
           'Access-Control-Allow-Origin': '*'
         }
       });
+    }
+
+    if (!feedback.boxId) {
+      if (!NON_DATA_TYPES.includes(String(feedback.type).trim())) {
+        return new Response(JSON.stringify({
+          success: false,
+          error: '缺少盒号'
+        }), {
+          status: 400,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Access-Control-Allow-Origin': '*'
+          }
+        });
+      }
+      feedback.boxId = '通用';
     }
 
     // 从环境变量获取 GitHub Token（secret，不入 KV）
@@ -152,10 +173,27 @@ export async function onRequestPost(context) {
       throw new Error(`GitHub API 更新失败 ${updateResponse.status}: ${errorDetail}`);
     }
 
+    // 落库成功 → 立刻推一条给管理员。推送失败不影响用户侧的「提交成功」。
+    let notified = { ok: false, skipped: 'disabled' };
+    try {
+      const cfg2 = await getAppConfig(env);
+      if (!cfg2 || !cfg2.notify || cfg2.notify.feedbackPush !== false) {
+        const origin = new URL(request.url).origin;
+        notified = await pushAdmin(env, {
+          title: '新反馈 · ' + feedback.type + ' · ' + feedback.boxId,
+          content: buildFeedbackHtml(feedback, origin),
+          dedupeKey: 'feedback:' + feedback.id,
+        });
+      }
+    } catch (e) {
+      console.error('推送新反馈失败:', e && e.message);
+    }
+
     return new Response(JSON.stringify({
       success: true,
       message: '反馈提交成功',
-      id: feedback.id
+      id: feedback.id,
+      notified: notified && notified.ok === true
     }), {
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
@@ -265,6 +303,54 @@ export async function onRequestGet(context) {
       }
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// 推送消息体
+// ---------------------------------------------------------------------------
+
+// Workers 里 toLocaleString 的时区支持不稳定，直接按 UTC+8 手算。
+function fmtCnTime(iso) {
+  const t = Date.parse(iso || '') || Date.now();
+  const d = new Date(t + 8 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) +
+    ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
+}
+
+function buildFeedbackHtml(fb, origin) {
+  const rows = [];
+  const row = (k, v) => {
+    if (v === undefined || v === null || v === '') return;
+    rows.push('<tr><td style="padding:3px 12px 3px 0;color:#6b7688;white-space:nowrap">' + esc(k) +
+      '</td><td style="padding:3px 0;color:#1f2d3d">' + esc(v) + '</td></tr>');
+  };
+  row('类型', fb.type);
+  row('盒号', fb.boxId);
+  row('提交人', fb.contact || '匿名');
+  row('时间', fmtCnTime(fb.createTime));
+
+  const modify = fb.modifyData && typeof fb.modifyData === 'object' ? fb.modifyData : {};
+  const diffs = Object.keys(modify).map((k) => {
+    const v = modify[k];
+    const shown = v && typeof v === 'object' ? JSON.stringify(v) : String(v == null ? '' : v);
+    return '<li style="margin:2px 0"><code>' + esc(k) + '</code> → ' + esc(shown.slice(0, 80)) + '</li>';
+  }).join('');
+
+  const descRaw = String(fb.description || '').trim();
+  const desc = descRaw
+    ? '<div style="margin-top:8px;color:#3d4c63">说明：' + esc(descRaw.slice(0, 300)) +
+      (descRaw.length > 300 ? '…' : '') + '</div>'
+    : '';
+
+  return '<div style="font-size:14px;line-height:1.65">' +
+    '<div style="font-weight:700;font-size:16px;margin-bottom:6px">收到一条新反馈</div>' +
+    '<table style="border-collapse:collapse;font-size:13px">' + rows.join('') + '</table>' +
+    (diffs ? '<div style="margin-top:8px">改动：<ul style="margin:4px 0 0 18px;padding:0">' + diffs + '</ul></div>' : '') +
+    desc +
+    '<div style="margin-top:12px"><a href="' + esc(origin) + '/" style="color:#7c6af0">打开审核后台</a>' +
+    '<span style="color:#98a2b3"> · 工单 #' + esc(fb.id) + '</span></div>' +
+    '</div>';
 }
 
 // 处理 OPTIONS 请求（CORS 预检）

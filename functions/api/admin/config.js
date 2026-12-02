@@ -23,6 +23,12 @@ function publicView(cfg) {
     qd.headers = {};
     if (qd.collectToken) qd.collectToken = '***';
   }
+  // PushPlus token 同样不能明文吐给任何打开页面的人：只回一个「有没有配」的标记，
+  // 配置页据此显示「已配置 / 未配置」。想改就整个覆盖写，不会被脱敏值污染。
+  if (out.notify && out.notify.pushplusToken) {
+    out.notify.pushplusConfigured = true;
+    out.notify.pushplusToken = '***';
+  }
   return out;
 }
 

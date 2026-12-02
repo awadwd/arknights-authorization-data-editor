@@ -234,6 +234,68 @@
           </div>
         </div>
 
+        <!-- 客户端版本 -->
+        <div class="panel">
+          <h3 class="panel-title">客户端版本（更新弹窗）</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">最新版本号</label>
+              <input class="form-input" v-model="config.appVersion.latest" placeholder="如 1.50.56（留空 = 不检查）" />
+              <span class="form-hint">客户端读 /api/app/version，本地版本低于它就弹「发现新版本」。</span>
+            </div>
+            <div class="form-group">
+              <label class="form-label">最低可用版本</label>
+              <input class="form-input" v-model="config.appVersion.minVersion" placeholder="如 1.50.40" />
+              <span class="form-hint">低于这个版本不给「稍后」，只能更新。</span>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">强制更新</label>
+              <label class="switch">
+                <input type="checkbox" v-model="config.appVersion.force" />
+                <span class="slider"></span>
+              </label>
+              <span class="form-hint">打开后弹窗只剩「立即更新」。</span>
+            </div>
+            <div class="form-group">
+              <label class="form-label">发布日期</label>
+              <input class="form-input" v-model="config.appVersion.releasedAt" placeholder="2026-12-02" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">更新说明（一行一条）</label>
+            <textarea class="form-input" rows="4" v-model="versionNotesText"
+              placeholder="修复扫码查盒条码缺失&#10;抽卡价格按参考价取整"></textarea>
+          </div>
+        </div>
+
+        <!-- 通知 -->
+        <div class="panel">
+          <h3 class="panel-title">通知（PushPlus）</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">PushPlus Token</label>
+              <input class="form-input" type="password" v-model="config.notify.pushplusToken"
+                :placeholder="config.notify.pushplusConfigured ? '已配置（留空 = 不修改）' : '粘贴 token，收到新反馈时推微信'" />
+              <span class="form-hint">也可以配环境变量 PUSHPLUS_TOKEN（优先）。填在这里会写进 KV，不会进仓库。</span>
+            </div>
+            <div class="form-group">
+              <label class="form-label">新反馈推送</label>
+              <label class="switch">
+                <input type="checkbox" v-model="config.notify.feedbackPush" />
+                <span class="slider"></span>
+              </label>
+              <span class="form-hint">关掉后只存工单，不推微信。</span>
+            </div>
+          </div>
+          <button class="btn btn-secondary" type="button" @click="testPush" :disabled="testingPush">
+            {{ testingPush ? '发送中...' : '发一条测试消息' }}
+          </button>
+          <span v-if="testPushMsg" class="badge badge-connected" style="margin-left:8px;">{{ testPushMsg }}</span>
+          <span v-if="testPushErr" class="save-error" style="margin-left:8px;">{{ testPushErr }}</span>
+        </div>
+
         <!-- Save -->
         <div class="save-bar">
           <button class="btn btn-primary btn-lg" @click="save" :disabled="saving" type="button">
@@ -294,6 +356,11 @@ export default {
       // 刚写进去、但服务端可能还没刷出来的值：{ enabled, at }
       pendingAutoSync: null,
       serverAutoSync: null,
+      // 版本更新说明：textarea 用文本编辑，存的时候转数组
+      versionNotesText: '',
+      testingPush: false,
+      testPushMsg: '',
+      testPushErr: '',
     }
   },
   computed: {
@@ -357,6 +424,19 @@ export default {
         oauth: { gitcodeClientId: '', ...(raw.oauth || {}) },
         pr: { defaultBaseBranch: 'dev', ...(raw.pr || {}) },
         feedback: { storagePath: 'feedback.json', branch: 'master', ...(raw.feedback || {}) },
+        appVersion: {
+          latest: '', minVersion: '', force: false, notes: [], releasedAt: '', apkUrl: '',
+          ...(raw.appVersion || {}),
+        },
+        // token 永远从空开始：服务端返回的是 '***'，回填进输入框再保存会把真的 token 覆盖成星号
+        notify: (() => {
+          const src = (raw && raw.notify) || {}
+          return {
+            pushplusToken: '',
+            pushplusConfigured: !!src.pushplusConfigured || (!!src.pushplusToken && src.pushplusToken !== '***'),
+            feedbackPush: src.feedbackPush !== false,
+          }
+        })(),
         autoSync: {
           enabled: true,
           intervalMinutes: 30,
@@ -402,6 +482,7 @@ export default {
           }
           this.config = cfg
           this.editorFilesText = (cfg.editorFiles || []).join('\n')
+          this.versionNotesText = (cfg.appVersion && cfg.appVersion.notes || []).join('\n')
           this.serverAutoSync = { enabled: serverEnabled, savedAt: data.savedAt || null }
         } else {
           this.loadError = '获取配置失败：' + ((data && data.error) || '未知错误')
@@ -551,6 +632,24 @@ export default {
         this.tableError = e.message
       }
     },
+    async testPush() {
+      this.testingPush = true
+      this.testPushMsg = ''
+      this.testPushErr = ''
+      try {
+        const { data } = await axios.post('/api/admin/push-test', {})
+        if (data && data.success) {
+          this.testPushMsg = '✓ 已发送，去微信看看'
+          setTimeout(() => { this.testPushMsg = '' }, 6000)
+        } else {
+          this.testPushErr = (data && data.error) || '发送失败'
+        }
+      } catch (e) {
+        this.testPushErr = (e.response && e.response.data && e.response.data.error) || e.message
+      } finally {
+        this.testingPush = false
+      }
+    },
     async saveTable() {
       if (!this.selectedTable) return
       this.tableSaving = true
@@ -595,6 +694,22 @@ export default {
         const payload = { ...this.config }
         delete payload.prices
         delete payload._savedAt
+        // 版本说明：textarea 文本 -> 字符串数组
+        if (payload.appVersion) {
+          payload.appVersion = {
+            ...payload.appVersion,
+            notes: String(this.versionNotesText || '')
+              .split(/\r?\n/).map(s => s.trim()).filter(Boolean),
+          }
+        }
+        // PushPlus token：留空表示「不改」，绝不能把 '' 或 '***' 写回去
+        if (payload.notify) {
+          const t = String(payload.notify.pushplusToken || '').trim()
+          payload.notify = { ...payload.notify }
+          delete payload.notify.pushplusConfigured
+          if (!t || t === '***') delete payload.notify.pushplusToken
+          else payload.notify.pushplusToken = t
+        }
         const data = await setAdminConfig(payload)
         if (data && data.success) {
           this.saveSuccess = true

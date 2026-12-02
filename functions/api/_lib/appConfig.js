@@ -94,6 +94,23 @@ export const DEFAULT_CONFIG = {
     lastRunAt: null,
     lastResult: null,
   },
+  // 客户端版本检查（GET /api/app/version）
+  // 改这里 = 让已经装了旧版的小程序/App 弹出「发现新版本」。
+  // latest 留空表示「不检查」，客户端不会误报。
+  appVersion: {
+    latest: '',            // 例如 1.50.56
+    minVersion: '',        // 低于这个版本强制更新（force 也会让按钮只剩「立即更新」）
+    force: false,
+    notes: [],             // 更新说明，一行一条
+    releasedAt: '',
+    apkUrl: '',            // App 端下载页，留空则用 GitHub Release 页
+  },
+  // 管理员通知：新反馈工单直接推微信（PushPlus）
+  // token 也可以放环境变量 PUSHPLUS_TOKEN，环境变量优先；两边都没有就静默跳过。
+  notify: {
+    pushplusToken: '',
+    feedbackPush: true,
+  },
 };
 
 export async function getAppConfig(env) {
