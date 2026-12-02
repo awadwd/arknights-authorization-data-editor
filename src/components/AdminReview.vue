@@ -105,7 +105,7 @@
           </div>
 
           <!-- 正确数据 -->
-          <div class="info-row" v-if="feedback.modifyData">
+          <div class="info-row" v-if="feedback.modifyData && Object.keys(feedback.modifyData).length">
             <label>修改内容:</label>
             <div class="data-box success">
               <div v-for="(value, key) in feedback.modifyData" :key="key">

@@ -12,7 +12,7 @@ export async function onRequestPost(context) {
 
     // 没有盒号的「非数据类」反馈（问题反馈/功能建议）也收：
     // 审核端看到 modifyData 为空会走人工处理，不会去改 Box_Id.json。
-    const NON_DATA_TYPES = ['问题反馈', '功能建议', '使用问题', '功能异常', '其他'];
+    const NON_DATA_TYPES = ['问题反馈', '功能建议', '使用问题', '功能异常', '条码缺失', '其他'];
 
     // 验证必要字段
     if (!feedback || !String(feedback.type || '').trim()) {
