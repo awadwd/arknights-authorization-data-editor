@@ -216,3 +216,27 @@ token 有两种配法，**环境变量优先**：
 - 本地版本 < `latest` → 小程序启动弹「发现新版本」，展示 `notes`
 - 本地版本 < `minVersion` 或 `force: true` → 弹窗只剩「立即更新」
 - 真正的升级动作仍由平台自己完成（小程序 `applyUpdate` / Android 下载 apk）
+
+### 3. 反馈来源记录与封禁
+
+`POST /api/feedback` 落库时会自动带一段 `client`：
+
+```json
+{ "ipHash": "3f9a…", "ipMasked": "203.0.113.*", "region": "CN Guangdong Shenzhen",
+  "asn": 4134, "ua": "Mozilla/5.0 …", "at": "2026-12-02T10:40:00.000Z" }
+```
+
+- **不存明文 IP**：`feedback.json` 在公开仓库里，只留掩码和加盐哈希
+  （`ipHash = SHA-256(盐 + IP)` 的前 8 字节），能比对、不能反查。
+- 提交前会查 KV `blockedIps`，命中直接返回 **403**，工单不会落库。
+- 后台「审核」卡片里多了一行「来源」，带地区 + 掩码，右侧是「封禁来源 / 解封」按钮。
+
+接口：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/admin/block-ip` | 读封禁名单（需 `Authorization: Bearer <token>`） |
+| POST | `/api/admin/block-ip` | `{ action: "block", hash, masked, region, reason }` 或 `{ action: "unblock", hash }` |
+
+> 注意：封的是出口 IP。公司 / 学校 / 运营商 NAT 下的人会一起被拦，
+> 封之前先确认这张工单确实是恶意的。

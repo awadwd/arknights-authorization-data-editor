@@ -140,6 +140,24 @@
             <span class="contact">{{ feedback.contact }}</span>
           </div>
 
+          <!-- 提交来源：只有掩码和地区，够封禁、不暴露具体地址 -->
+          <div class="info-row" v-if="feedback.client && feedback.client.ipHash">
+            <label>来源:</label>
+            <span class="contact">
+              {{ feedback.client.region || '地区未知' }} · {{ feedback.client.ipMasked || '地址未知' }}
+            </span>
+            <button
+              v-if="!sourceBlocked(feedback)"
+              class="btn btn-mini btn-danger"
+              @click="blockSource(feedback)"
+            >封禁来源</button>
+            <button
+              v-else
+              class="btn btn-mini btn-secondary"
+              @click="unblockSource(feedback)"
+            >已封禁 · 解封</button>
+          </div>
+
           <!-- 提交时间 -->
           <div class="info-row">
             <label>提交时间:</label>
@@ -250,7 +268,8 @@ export default {
       showDiffModal: false,
       diffCtx: { feedback: null, diffs: [], target: null },
       approving: false,
-      approveError: ''
+      approveError: '',
+      blockedList: []
     }
   },
   computed: {
@@ -272,8 +291,61 @@ export default {
   },
   mounted() {
     this.loadFeedbacks()
+    this.loadBlockList()
   },
   methods: {
+    async loadBlockList() {
+      try {
+        // 走 axios：Authorization 由 App.vue 的拦截器统一带上
+        const { data } = await axios.get('/api/admin/block-ip')
+        if (data && data.success) this.blockedList = data.list || []
+      } catch (e) {
+        console.warn('加载封禁名单失败', e && e.message)
+      }
+    },
+
+    sourceBlocked(feedback) {
+      const c = feedback && feedback.client
+      if (!c || !c.ipHash) return false
+      return this.blockedList.some((x) => x && x.hash === c.ipHash)
+    },
+
+    async blockSource(feedback) {
+      const c = feedback && feedback.client
+      if (!c || !c.ipHash) return
+      const reason = window.prompt(
+        '封禁后该来源将无法再提交反馈。\n\n原因（会记录在名单里）：',
+        '疑似恶意提交'
+      )
+      if (reason === null) return
+      try {
+        const { data } = await axios.post('/api/admin/block-ip', {
+          action: 'block',
+          hash: c.ipHash,
+          masked: c.ipMasked || '',
+          region: c.region || '',
+          reason: String(reason || '').trim() || '人工封禁'
+        })
+        if (!data.success) throw new Error(data.error || '封禁失败')
+        this.blockedList = data.list || []
+        alert('已封禁该来源：' + (c.region || '') + ' ' + (c.ipMasked || ''))
+      } catch (e) {
+        alert('封禁失败：' + (e && e.message || e))
+      }
+    },
+
+    async unblockSource(feedback) {
+      const c = feedback && feedback.client
+      if (!c || !c.ipHash) return
+      try {
+        const { data } = await axios.post('/api/admin/block-ip', { action: 'unblock', hash: c.ipHash })
+        if (!data.success) throw new Error(data.error || '解封失败')
+        this.blockedList = data.list || []
+      } catch (e) {
+        alert('解封失败：' + (e && e.message || e))
+      }
+    },
+
     // 加载反馈数据
     async loadFeedbacks() {
       try {
@@ -508,6 +580,15 @@ export default {
 }
 
 /* 反馈列表 */
+.btn-mini {
+  margin-left: 10px;
+  padding: 2px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: none;
+  cursor: pointer;
+}
+
 .feedback-list {
   display: flex !important; /* 强制显示 */
   flex-direction: column;

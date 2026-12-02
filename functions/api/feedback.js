@@ -1,6 +1,7 @@
 // 反馈 API - 接收用户反馈并保存到 GitHub（反馈仓库 = 部署仓库自身）
 import { getAppConfig } from './_lib/appConfig.js';
 import { pushAdmin, esc } from './_lib/pushplus.js';
+import { clientInfo, isBlocked } from './_lib/abuseGuard.js';
 
 // 反馈存储仓库固定为部署仓库自身（即本 Pages 项目对应的 GitHub 仓库）
 const FEEDBACK_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor' };
@@ -9,6 +10,29 @@ export async function onRequestPost(context) {
   try {
     const { request, env } = context;
     const feedback = await request.json();
+
+    // 采集来源（掩码 + 加盐哈希，明文 IP 不入公开仓库），命中学名单直接拒。
+    let client = null;
+    try {
+      client = await clientInfo(request);
+    } catch (e) {
+      console.error('采集来源信息失败:', e && e.message);
+    }
+    if (client && client.ipHash) {
+      const blocked = await isBlocked(env, client.ipHash);
+      if (blocked) {
+        return new Response(JSON.stringify({
+          success: false,
+          error: '该来源已被限制提交（' + (blocked.reason || '异常提交') + '），如有疑问请通过其他渠道联系作者'
+        }), {
+          status: 403,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Access-Control-Allow-Origin': '*'
+          }
+        });
+      }
+    }
 
     // 没有盒号的「非数据类」反馈（问题反馈/功能建议）也收：
     // 审核端看到 modifyData 为空会走人工处理，不会去改 Box_Id.json。
@@ -131,6 +155,8 @@ export async function onRequestPost(context) {
     feedback.id = Date.now();
     feedback.createTime = new Date().toISOString();
     feedback.status = 'pending';
+    // 只存掩码和哈希：够审核端看地区、够按来源封禁，但拿不到具体地址
+    feedback.client = client || null;
     feedbackList.push(feedback);
 
     // 3. 写回 GitHub（UTF-8 编码后转 base64）
@@ -261,9 +287,19 @@ export async function onRequestGet(context) {
       const content = new TextDecoder('utf-8').decode(bytes);
       const feedbackList = JSON.parse(content);
 
+      // 列表接口不需要 UA，去掉；地区与掩码保留（后台要靠它们决定封谁）
+      const data = (Array.isArray(feedbackList) ? feedbackList : []).map((f) => {
+        if (f && f.client && typeof f.client === 'object') {
+          const c = Object.assign({}, f.client);
+          delete c.ua;
+          return Object.assign({}, f, { client: c });
+        }
+        return f;
+      });
+
       return new Response(JSON.stringify({
         success: true,
-        data: feedbackList
+        data: data
       }), {
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
@@ -329,6 +365,8 @@ function buildFeedbackHtml(fb, origin) {
   row('盒号', fb.boxId);
   row('提交人', fb.contact || '匿名');
   row('时间', fmtCnTime(fb.createTime));
+  const c = fb.client || {};
+  row('来源', [c.region, c.ipMasked].filter(Boolean).join(' · '));
 
   const modify = fb.modifyData && typeof fb.modifyData === 'object' ? fb.modifyData : {};
   const diffs = Object.keys(modify).map((k) => {
