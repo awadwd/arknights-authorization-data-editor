@@ -305,10 +305,23 @@
     "references": [],
     "description": "",
     "contact": "",
-    "status": "pending",
+    "status": "approved",
     "createTime": "2026-12-01T11:55:27.895Z",
     "privacyAgreed": true,
-    "id": 1796126127895
+    "id": 1796126127895,
+    "reviewInfo": {
+      "reviewer": "awadwd",
+      "reviewTime": "2026-12-02T10:01:10.410Z",
+      "reason": "",
+      "prUrl": "https://github.com/awadwd/arknights-authorization-data/pull/31",
+      "diffs": [
+        {
+          "path": "replicate",
+          "before": "false",
+          "after": "false"
+        }
+      ]
+    }
   },
   {
     "boxId": "33.0",
