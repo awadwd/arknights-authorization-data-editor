@@ -21,7 +21,7 @@ export const KC_DATA = {
   ],
   "Version": [
     {
-      "Version": "v1.9.2.7",
+      "Version": "v1.9.2.8",
       "_id": "6978cc8a509528be72a2ad77",
       "created_at": 1769524362,
       "created_by": 91866855,
@@ -30,8 +30,8 @@ export const KC_DATA = {
       "read_perm": [
         "user:anonymous"
       ],
-      "updated_at": 1796220884,
-      "url": "https://raw.gitcode.com/huangjinzhou1/ArknightsAuthorization_Series/blobs/c8da34488610fa88cd490d3d284fa59d5321bb9d/Box_Id.json",
+      "updated_at": 1796262196,
+      "url": "https://raw.gitcode.com/huangjinzhou1/ArknightsAuthorization_Series/blobs/b544f8068019332d36ace99505a4021b08b63cc0/Box_Id.json",
       "write_perm": []
     }
   ],
