@@ -376,5 +376,28 @@
         }
       ]
     }
+  },
+  {
+    "boxId": "39.0",
+    "type": "数据错误",
+    "modifyData": {
+      "replicate_date": "2026.12.4"
+    },
+    "description": "",
+    "contact": "",
+    "privacyAgreed": true,
+    "references": [],
+    "images": [],
+    "id": 1796306198436,
+    "createTime": "2026-12-03T13:56:38.436Z",
+    "status": "pending",
+    "client": {
+      "ipHash": "8bd759d5faa258cd",
+      "ipMasked": "240e:b87:4c1:fa00:*",
+      "region": "CN Shanghai Shanghai",
+      "asn": 4134,
+      "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.80(0x18005048) NetType/WIFI Language/zh_CN",
+      "at": "2026-12-03T13:56:37.913Z"
+    }
   }
 ]
