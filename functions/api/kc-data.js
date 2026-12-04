@@ -41,26 +41,12 @@ export const KC_DATA = {
       "created_at": 1788758285,
       "created_by": 91866855,
       "id": "6a9e490d25e6e431460d8518",
-      "imageurl": "https://wx2.sinaimg.cn/large/006Uk2Fyly8iinphyngycj30fk078acm.jpg",
+      "imageurl": "https://wx4.sinaimg.cn/large/006Uk2Fyly8ijnjx2972dj30fk078acs.jpg",
       "linkUrl": "https://mingrifangzhou.tmall.com/",
       "read_perm": [
         "user:anonymous"
       ],
-      "updated_at": 1794209611,
-      "write_perm": [
-        "user:anonymous"
-      ]
-    },
-    {
-      "_id": "6ad44867058cd2eca14c548b",
-      "created_at": 1792297063,
-      "created_by": 91866855,
-      "id": "6ad44867058cd2eca14c548b",
-      "imageurl": "https://wx4.sinaimg.cn/large/006Uk2Fyly8iifme3emqej30fk078abr.jpg",
-      "read_perm": [
-        "user:anonymous"
-      ],
-      "updated_at": 1794209608,
+      "updated_at": 1796377778,
       "write_perm": [
         "user:anonymous"
       ]
