@@ -399,5 +399,28 @@
       "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.80(0x18005048) NetType/WIFI Language/zh_CN",
       "at": "2026-12-03T13:56:37.913Z"
     }
+  },
+  {
+    "boxId": "1.0",
+    "type": "数据错误",
+    "modifyData": {
+      "replicate": "未复刻"
+    },
+    "description": "",
+    "contact": "",
+    "privacyAgreed": true,
+    "references": [],
+    "images": [],
+    "id": 1796482715853,
+    "createTime": "2026-12-05T14:58:35.853Z",
+    "status": "pending",
+    "client": {
+      "ipHash": "45fe5effd410dd40",
+      "ipMasked": "240e:b87:4be:3300:*",
+      "region": "CN Shanghai Shanghai",
+      "asn": 4134,
+      "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.81(0x18005126) NetType/WIFI Language/zh_CN",
+      "at": "2026-12-05T14:58:35.521Z"
+    }
   }
 ]
