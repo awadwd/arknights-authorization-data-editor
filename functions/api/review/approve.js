@@ -197,6 +197,7 @@ function findBox(boxes, boxId, altName) {
 function deriveModify(feedback, box, parsed) {
   const modify = Object.assign({}, (feedback && feedback.modifyData) || {});
   const notes = [];
+  let alreadyExists = false;
 
   // 用户/旧客户端可能直接传中文字段「条码」
   if (Object.prototype.hasOwnProperty.call(modify, '条码')) {
@@ -216,9 +217,10 @@ function deriveModify(feedback, box, parsed) {
       notes.push(`说明里解析到条码 ${add.join('、')}，已并入该盒（原有 ${cur.length} 个）`);
     } else {
       notes.push(`说明里的条码 ${parsed.codes.join('、')} 库里已经有了`);
+      alreadyExists = true;
     }
   }
-  return { modify, notes };
+  return { modify, notes, alreadyExists };
 }
 
 async function loadFeedback(token, cfg) {
@@ -293,7 +295,10 @@ export async function onRequestPost(context) {
   const modify = derived.modify;
   const keys = Object.keys(modify);
   if (!keys.length) {
-    return json({ success: false, error: '这条反馈没有可自动应用的字段：提交时没带修改项，说明里也没解析到条码。请人工处理' }, 400);
+    const msg = derived.alreadyExists
+      ? `说明里的条码 ${parsed.codes.join('、')} 库里已经有了，这条反馈可以直接拒绝`
+      : '这条反馈没有可自动应用的字段：提交时没带修改项，说明里也没解析到条码。请人工处理';
+    return json({ success: false, error: '没有可提交的改动：' + msg, hints: derived.notes }, 400);
   }
 
   const diffs = [];
