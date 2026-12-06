@@ -216,9 +216,12 @@
       <div class="modal-content diff-modal">
         <h3>确认改动并创建 PR</h3>
         <p class="diff-sub">
-          盒号 <b>{{ diffCtx.feedback && diffCtx.feedback.boxId }}</b>
+          盒号 <b>{{ diffCtx.matchedBoxId || (diffCtx.feedback && diffCtx.feedback.boxId) }}</b>
           · 目标仓库 {{ diffCtx.target ? diffCtx.target.kind + ' / ' + diffCtx.target.base : '' }}
         </p>
+        <div class="diff-hints" v-if="diffCtx.hints && diffCtx.hints.length">
+          <div v-for="(h, i) in diffCtx.hints" :key="i">· {{ h }}</div>
+        </div>
         <div class="diff-list" v-if="diffCtx.diffs && diffCtx.diffs.length">
           <div class="diff-row" v-for="(d, i) in diffCtx.diffs" :key="i">
             <code>{{ d.path }}</code>
@@ -266,7 +269,7 @@ export default {
       currentIndex: -1,
       previewImageUrl: '',
       showDiffModal: false,
-      diffCtx: { feedback: null, diffs: [], target: null },
+      diffCtx: { feedback: null, diffs: [], target: null, hints: [], matchedBoxId: '' },
       approving: false,
       approveError: '',
       blockedList: []
@@ -433,7 +436,13 @@ export default {
           alert('无法自动生成改动：' + ((data && data.error) || '未知错误'))
           return
         }
-        this.diffCtx = { feedback, diffs: data.diffs || [], target: data.target || null }
+        this.diffCtx = {
+          feedback,
+          diffs: data.diffs || [],
+          target: data.target || null,
+          hints: data.hints || [],
+          matchedBoxId: data.boxId || '',
+        }
         this.showDiffModal = true
       } catch (e) {
         const msg = (e.response && e.response.data && e.response.data.error) || e.message
@@ -824,6 +833,7 @@ export default {
 /* 模态框 */
 .diff-modal { max-width: 620px; width: 92vw; }
 .diff-sub { font-size: 13px; color: #6b7280; margin: 4px 0 10px; }
+.diff-hints { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; border-radius: 8px; padding: 8px 10px; font-size: 12.5px; line-height: 1.7; margin-bottom: 10px; }
 .diff-list { max-height: 340px; overflow: auto; border: 1px solid #eef0f2; border-radius: 8px; padding: 8px 10px; font-size: 13px; }
 .diff-row { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; border-bottom: 1px dashed #f3f4f6; flex-wrap: wrap; }
 .diff-row code { color: #3730a3; background: #eef2ff; border-radius: 4px; padding: 1px 5px; }

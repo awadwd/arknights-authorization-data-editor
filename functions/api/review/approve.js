@@ -15,6 +15,7 @@ import { resolveTarget, readFile, commitAndOpenPR } from '../_lib/repoWrite.js';
 
 const EDITOR_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor', branch: 'master' };
 const BOX_FILE = 'Box_Id.json';
+const INDEX_FILE = 'Box_Index.json';
 
 function cors() {
   return {
@@ -80,11 +81,144 @@ function setPath(obj, path, value) {
   const last = parts[parts.length - 1];
   const before = cur[last];
   cur[last] = coerce(before, value);
-  return { path: parts.join('.'), before, after: cur[last] };
+  return { path: parts.join('.'), before: before === undefined ? null : before, after: cur[last] };
 }
 
 function normBoxId(v) {
   return String(v == null ? '' : v).trim().replace(/^0+/, '') || '0';
+}
+
+// 盒名归一化：去括号补充、去空白、统一大小写（"浮生听风（2022）" -> "浮生听风"）
+function normName(v) {
+  return String(v == null ? '' : v)
+    .replace(/[（(【\[].*?[）)】\]]/g, '')
+    .replace(/[\s\u3000]/g, '')
+    .toLowerCase();
+}
+
+// 编辑距离（按字符算，中文一字一格），用来兜住用户打错一字的情况
+function levenshtein(a, b) {
+  const A = Array.from(a), B = Array.from(b);
+  let prev = new Array(B.length + 1).fill(0).map((_, j) => j);
+  for (let i = 1; i <= A.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= B.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (A[i - 1] === B[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[B.length];
+}
+
+// 由 Box_Id.json 重建 Box_Index.json（等价于 scripts/build_index.py）
+// 改了盒子数据却不重建索引，CI 的 validate 会直接判失败，自动 PR 就永远合不进 dev
+function buildIndexJson(boxes) {
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const index = boxes.map((b) => {
+    const names = [];
+    for (let i = 1; i <= 9; i++) {
+      const c = b['character' + i];
+      if (c && typeof c === 'object' && c.name) names.push(c.name);
+    }
+    return {
+      Box_id: has(b, 'Box_id') ? b.Box_id : null,
+      release_date: has(b, 'release_date') ? b.release_date : '',
+      Box_type: has(b, 'Box_type') ? b.Box_type : '',
+      replicate: has(b, 'replicate') ? b.replicate : 'false',
+      Box_ImageUrl: has(b, 'Box_ImageUrl') ? b.Box_ImageUrl : '',
+      characters: names,
+    };
+  });
+  return JSON.stringify(index) + '\n';
+}
+
+// 反馈说明是自由文本，"条码问题"这类工单的条码只写在说明里，modifyData 是空的
+function parseDescription(text) {
+  const s = String(text || '');
+  const codes = [];
+  const lines = s.match(/(?:条码|条形码|barcode)[^0-9]{0,4}[0-9]{6,20}/gi) || [];
+  lines.forEach((t) => {
+    const m = t.match(/([0-9]{6,20})/);
+    if (m) codes.push(m[1]);
+  });
+  if (!codes.length) {
+    // 说明里没写"条码"两个字时，退一步抓独立的 12-14 位数字
+    const loose = s.match(/(?:^|[^0-9])([0-9]{12,14})(?![0-9])/g) || [];
+    loose.forEach((t) => {
+      const m = t.match(/([0-9]{12,14})/);
+      if (m) codes.push(m[1]);
+    });
+  }
+  const box = s.match(/(?:盒子|盒号|盒子名称)\s*[:：]\s*([^\n\r]+)/);
+  return { codes: Array.from(new Set(codes)), boxName: box ? box[1].trim() : '' };
+}
+
+// 找盒：盒号直接命中 -> 盒名精确 -> 只错一个字的唯一候选 -> 唯一的包含匹配
+function findBox(boxes, boxId, altName) {
+  const wanted = String(boxId == null ? '' : boxId).trim();
+  if (wanted) {
+    const exact = boxes.find((b) => normBoxId(b.Box_id) === normBoxId(wanted));
+    if (exact) return { box: exact, matchedBy: 'boxId', hint: '' };
+  }
+  const names = [wanted, altName].map(normName).filter(Boolean);
+  for (const n of names) {
+    const hit = boxes.filter((b) => normName(b.Box_id) === n);
+    if (hit.length === 1) {
+      return { box: hit[0], matchedBy: 'name', hint: `按盒名「${hit[0].Box_id}」匹配到记录` };
+    }
+  }
+  for (const n of names) {
+    if (n.length < 2) continue;
+    const near = boxes.filter((b) => {
+      const bn = normName(b.Box_id);
+      return Math.abs(bn.length - n.length) <= 2 && levenshtein(bn, n) === 1;
+    });
+    if (near.length === 1) {
+      return {
+        box: near[0], matchedBy: 'fuzzy',
+        hint: `库里没有「${wanted || altName}」，只有一字之差的有「${near[0].Box_id}」，已按它处理（请核对）`,
+      };
+    }
+  }
+  for (const n of names) {
+    if (n.length < 2) continue;
+    const inc = boxes.filter((b) => {
+      const bn = normName(b.Box_id);
+      return bn.includes(n) || n.includes(bn);
+    });
+    if (inc.length === 1) {
+      return { box: inc[0], matchedBy: 'contains', hint: `按名称包含关系匹配到「${inc[0].Box_id}」（请核对）` };
+    }
+  }
+  return { box: null, matchedBy: null, hint: '' };
+}
+
+// 反馈没带结构化改动时，从说明里推导（目前只推导条码，别的字段不猜）
+function deriveModify(feedback, box, parsed) {
+  const modify = Object.assign({}, (feedback && feedback.modifyData) || {});
+  const notes = [];
+
+  // 用户/旧客户端可能直接传中文字段「条码」
+  if (Object.prototype.hasOwnProperty.call(modify, '条码')) {
+    const v = modify['条码'];
+    delete modify['条码'];
+    const list = (Array.isArray(v) ? v : String(v).split(/[,，;；\s]+/))
+      .map((x) => String(x).trim()).filter(Boolean);
+    if (list.length) modify.barcodes = list;
+  }
+
+  if (!Object.keys(modify).length && parsed.codes.length) {
+    const cur = Array.isArray(box.barcodes) ? box.barcodes.map(String) : [];
+    const add = parsed.codes.filter((c) => cur.indexOf(c) === -1);
+    if (add.length) {
+      modify.barcodes = cur.concat(add);
+      if (!box.barcode) modify.barcode = modify.barcodes[0];
+      notes.push(`说明里解析到条码 ${add.join('、')}，已并入该盒（原有 ${cur.length} 个）`);
+    } else {
+      notes.push(`说明里的条码 ${parsed.codes.join('、')} 库里已经有了`);
+    }
+  }
+  return { modify, notes };
 }
 
 async function loadFeedback(token, cfg) {
@@ -133,10 +267,6 @@ export async function onRequestPost(context) {
     return json({ success: false, error: '该反馈已通过，如需重跑请带 reapply:true' }, 400);
   }
 
-  const modify = feedback.modifyData || {};
-  const keys = Object.keys(modify);
-  if (!keys.length) return json({ success: false, error: '这条反馈没有修改内容，无法自动应用' }, 400);
-
   const target = resolveTarget(cfg, auth.source, body.target);
   const base = body.base || (cfg && cfg.pr && cfg.pr.defaultBaseBranch) || target.branch || 'main';
 
@@ -149,19 +279,71 @@ export async function onRequestPost(context) {
   try { boxes = JSON.parse(file.text); } catch (e) { return json({ success: false, error: 'Box_Id.json 解析失败' }, 500); }
   if (!Array.isArray(boxes)) return json({ success: false, error: 'Box_Id.json 不是数组' }, 500);
 
-  const wanted = normBoxId(feedback.boxId);
-  const box = boxes.find(b => normBoxId(b.Box_id) === wanted);
-  if (!box) return json({ success: false, error: `Box_Id.json 里没有盒号 ${feedback.boxId}` }, 404);
+  // 盒号经常写成盒子名、或者打错一个字，逐级放宽匹配
+  const parsed = parseDescription(feedback.description);
+  const found = findBox(boxes, feedback.boxId, parsed.boxName);
+  if (!found.box) {
+    const extra = parsed.boxName && parsed.boxName !== String(feedback.boxId || '').trim()
+      ? `（说明里写的盒子：${parsed.boxName}）` : '';
+    return json({ success: false, error: `Box_Id.json 里找不到盒号「${feedback.boxId || '空'}」${extra}，请人工核对盒名` }, 404);
+  }
+  const box = found.box;
+
+  const derived = deriveModify(feedback, box, parsed);
+  const modify = derived.modify;
+  const keys = Object.keys(modify);
+  if (!keys.length) {
+    return json({ success: false, error: '这条反馈没有可自动应用的字段：提交时没带修改项，说明里也没解析到条码。请人工处理' }, 400);
+  }
 
   const diffs = [];
+  const skipped = [];
   for (const rawKey of keys) {
     const key = FIELD_ALIAS[rawKey] || rawKey;
     const d = setPath(box, key, modify[rawKey]);
-    if (d) diffs.push(d);
+    if (!d) continue;
+    if (JSON.stringify(d.before) === JSON.stringify(d.after)) skipped.push(d.path);
+    else diffs.push(d);
   }
 
+  const hints = [];
+  if (found.hint) hints.push(found.hint);
+  if (skipped.length) hints.push(`这些字段原本就是提交的值，不会产生改动：${skipped.join('、')}`);
+  hints.push(...derived.notes);
+
+  // 只改 Box_Id.json 而不重建 Box_Index.json，CI 的 validate 会判「索引不同步」，
+  // 自动 PR 就永远合不进 dev。这里把索引一起算好、一起提交。
+  const files = [{ path: BOX_FILE, content: JSON.stringify(boxes, null, 2), sha: file.sha }];
+  let indexChanged = false;
+  try {
+    const idxFile = await readFile(target, auth.token, INDEX_FILE, base);
+    const nextIndex = buildIndexJson(boxes);
+    const curIndexText = idxFile && typeof idxFile.text === 'string'
+      ? idxFile.text.replace(/\r\n/g, '\n') : '';
+    if (curIndexText !== nextIndex) {
+      files.push({ path: INDEX_FILE, content: nextIndex, sha: idxFile && idxFile.sha ? idxFile.sha : undefined });
+      indexChanged = true;
+    }
+  } catch (e) {
+    hints.push(`读取 ${INDEX_FILE} 失败，索引可能不同步：${e.message}`);
+  }
+  if (indexChanged) hints.push(`${INDEX_FILE} 已按改动重建，会随同一个 PR 提交`);
+
   if (body.dryRun) {
-    return json({ success: true, dryRun: true, boxId: box.Box_id, diffs, target: { kind: target.kind, owner: target.owner, repo: target.repo, base } });
+    return json({
+      success: true, dryRun: true, boxId: box.Box_id, matchedBy: found.matchedBy,
+      hints, diffs, skipped, indexChanged,
+      target: { kind: target.kind, owner: target.owner, repo: target.repo, base },
+    });
+  }
+
+  // 没有实际改动就别开空 PR，否则仓库里会出现一条什么都看不到的 diff
+  if (!diffs.length) {
+    return json({
+      success: false,
+      error: '库里已经是这个值，没有需要提交的改动' + (skipped.length ? `（无变化：${skipped.join('、')}）` : ''),
+      hints,
+    }, 400);
   }
 
   const title = `data(review#${feedback.id}): 盒号 ${feedback.boxId} 更新`;
@@ -175,13 +357,16 @@ export async function onRequestPost(context) {
     '',
     '改动:',
     ...diffs.map(d => `- ${d.path}: ${JSON.stringify(d.before)} → ${JSON.stringify(d.after)}`),
+    hints.length ? '' : null,
+    hints.length ? '说明:' : null,
+    ...hints.map(h => `- ${h}`),
   ].filter(Boolean).join('\n');
 
   let pr;
   try {
     pr = await commitAndOpenPR({
       target, token: auth.token, base,
-      files: [{ path: BOX_FILE, content: JSON.stringify(boxes, null, 2), sha: file.sha }],
+      files,
       title, body: bodyText, branchPrefix: 'review',
     });
   } catch (e) {
@@ -209,6 +394,8 @@ export async function onRequestPost(context) {
     target: { kind: target.kind, owner: target.owner, repo: target.repo, base },
   });
 }
+
+export { parseDescription, findBox, deriveModify, setPath, normBoxId, buildIndexJson };
 
 export async function onRequestOptions() {
   return new Response(null, { headers: cors() });
