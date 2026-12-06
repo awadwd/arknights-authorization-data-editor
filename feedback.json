@@ -473,5 +473,26 @@
         }
       ]
     }
+  },
+  {
+    "boxId": "14",
+    "type": "条码问题",
+    "modifyData": {},
+    "description": "条码未收录（扫码查不到）\n条码：6975194630217",
+    "contact": "",
+    "privacyAgreed": true,
+    "references": [],
+    "images": [],
+    "id": 1796553060663,
+    "createTime": "2026-12-06T10:31:00.663Z",
+    "status": "pending",
+    "client": {
+      "ipHash": "5599e1938a8ab625",
+      "ipMasked": "117.62.151.*",
+      "region": "CN Jiangsu Nanjing",
+      "asn": 4134,
+      "ua": "Mozilla/5.0 (Linux; Android 17; 2608BPX34C Build/CP2A.260605.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/156.0.8078.81 Mobile Safari/537.36 XWEB/1560053 MMWE",
+      "at": "2026-12-06T10:31:00.243Z"
+    }
   }
 ]
