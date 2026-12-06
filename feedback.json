@@ -432,5 +432,26 @@
       "reviewTime": "2026-12-05T14:59:54.616Z",
       "reason": "无效参考资料"
     }
+  },
+  {
+    "boxId": "浮生听梦",
+    "type": "条码问题",
+    "modifyData": {},
+    "description": "条码未收录（扫码查不到）\n条码：6972643698279\n盒子：浮生听梦",
+    "contact": "",
+    "privacyAgreed": true,
+    "references": [],
+    "images": [],
+    "id": 1796523528815,
+    "createTime": "2026-12-06T02:18:48.815Z",
+    "status": "pending",
+    "client": {
+      "ipHash": "5599e1938a8ab625",
+      "ipMasked": "117.62.151.*",
+      "region": "CN Jiangsu Nanjing",
+      "asn": 4134,
+      "ua": "Mozilla/5.0 (Linux; Android 17; 2608BPX34C Build/CP2A.260605.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/156.0.8078.81 Mobile Safari/537.36 XWEB/1560053 MMWE",
+      "at": "2026-12-06T02:18:48.387Z"
+    }
   }
 ]
