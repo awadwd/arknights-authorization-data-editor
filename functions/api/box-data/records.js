@@ -11,13 +11,33 @@
 //   { ok, version, count, records: { [盒号]: 记录 }, missing: [未找到的盒号] }
 
 import { loadBoxData, sendJson, corsHeaders } from '../_lib/boxData.js';
+import { edgeGet, edgePut } from '../_lib/edgeCache.js';
 
 const MAX_IDS = 500;
+const EDGE_TTL = 60;
 
 export async function onRequest(context) {
   const { request } = context;
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders() });
+  }
+
+  const url = new URL(request.url);
+  const raw = url.searchParams.get('ids') || '';
+  const ids = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  // 边缘缓存 key：ids 先排序，同一批盒号不管顺序都算一个 key。
+  // 整包（all=1）单独一个 key —— 它是首装用户的主要流量。
+  const isAll = !ids.length && url.searchParams.get('all') === '1';
+  const cacheKey = isAll
+    ? 'box-records-all'
+    : (ids.length ? 'box-records-' + ids.slice().sort().join(',') : '');
+  if (cacheKey) {
+    const cached = await edgeGet(cacheKey);
+    if (cached) return cached;
   }
 
   const data = await loadBoxData();
@@ -29,22 +49,17 @@ export async function onRequest(context) {
     );
   }
 
-  const url = new URL(request.url);
-  const raw = url.searchParams.get('ids') || '';
-  const ids = raw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-
   if (!ids.length) {
     // all=1：整包下发。客户端首次安装 / 本地缓存缺失时用，避免它去撞 gitcode
     // 那些还没同步新数据的第三方源。
     if (url.searchParams.get('all') === '1') {
-      return sendJson(
+      const res = sendJson(
         { ok: true, version: data.version, count: data.count, records: data.records },
         200,
-        60
+        EDGE_TTL
       );
+      await edgePut(context, cacheKey, res, EDGE_TTL);
+      return res;
     }
     return sendJson({ ok: false, error: 'missing_ids', message: '缺少 ids 参数' }, 400, 0);
   }
@@ -66,9 +81,11 @@ export async function onRequest(context) {
     }
   }
 
-  return sendJson(
+  const res = sendJson(
     { ok: true, version: data.version, count: Object.keys(records).length, records, missing },
     200,
-    60
+    EDGE_TTL
   );
+  await edgePut(context, cacheKey, res, EDGE_TTL);
+  return res;
 }

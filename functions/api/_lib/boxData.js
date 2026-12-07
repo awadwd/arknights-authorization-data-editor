@@ -13,23 +13,22 @@
 // 坑② jsDelivr 的 cdn.jsdelivr.net 对 @main 有约 12 小时缓存，而且加 ?v= 也绕不过去；
 //     但同一个文件走 fastly.jsdelivr.net / gcore.jsdelivr.net 往往已经刷新了。
 //
-// 所以顺序是：Raw（实时）→ fastly CDN（多数情况比 cdn 新）→ gitcode 源仓 → cdn 兜底。
+// 所以顺序是：Raw（实时）→ fastly CDN → cdn 兜底。
+// 原先还有一条 gitcode 源仓，2026-12-03 核实它和 CDN 一样停在旧内容上（人工同步仓），
+// 留着只会让「raw 不通」时退到旧数据，已移除。
 export const UPSTREAM_MIRROR =
   'https://raw.githubusercontent.com/awadwd/arknights-authorization-data/main/Box_Id.json';
 export const UPSTREAM_FASTLY =
   'https://fastly.jsdelivr.net/gh/awadwd/arknights-authorization-data@main/Box_Id.json';
-export const UPSTREAM =
-  'https://raw.gitcode.com/huangjinzhou1/ArknightsAuthorization_Series/raw/main/Box_Id.json';
 export const UPSTREAM_CDN =
   'https://cdn.jsdelivr.net/gh/awadwd/arknights-authorization-data@main/Box_Id.json';
 
-const BOX_UPSTREAMS = [UPSTREAM_MIRROR, UPSTREAM_FASTLY, UPSTREAM, UPSTREAM_CDN];
+const BOX_UPSTREAMS = [UPSTREAM_MIRROR, UPSTREAM_FASTLY, UPSTREAM_CDN];
 
 // 千岛第三方市价：单独一个文件，和 Box_Id.json 的参考价并行
 export const PRICE_META_URLS = [
   'https://raw.githubusercontent.com/awadwd/arknights-authorization-data/main/Price_Meta.json',
   'https://fastly.jsdelivr.net/gh/awadwd/arknights-authorization-data@main/Price_Meta.json',
-  'https://raw.gitcode.com/huangjinzhou1/ArknightsAuthorization_Series/raw/main/Price_Meta.json',
   'https://cdn.jsdelivr.net/gh/awadwd/arknights-authorization-data@main/Price_Meta.json',
 ];
 
@@ -38,9 +37,29 @@ export const PRICE_META_URLS = [
 let _goodBoxUrl = null;
 let _goodPmUrl = null;
 
+// 只有实时源（list[0]）允许被记住；CDN 类即使上次成功过也只排到第二位。
+// 2026-12-03 的故障就是这里：某个边缘节点上次用 fastly 成功，之后一直把它排在 raw 前，
+// 而 jsDelivr 对 @main 有最长 12 小时缓存 —— 接口版本号连着半天吐旧值，
+// 客户端怎么点「更新数据」都拿不到新内容。
 function orderedUrls(list, good) {
-  if (!good || list.indexOf(good) <= 0) return list;
-  return [good].concat(list.filter(u => u !== good));
+  if (!good) return list;
+  const at = list.indexOf(good);
+  if (at <= 0) return list;                 // 未知 / 本来就是第一位
+  const realtime = list[0];
+  const rest = list.slice(1).filter((u) => u !== good);
+  return [realtime, good].concat(rest);
+}
+
+// 数据完整性校验：GitHub raw 偶发把大文件截断（实测拿到过 30KB 的半截 JSON，
+// 而完整文件约 200KB）。只判 Array.isArray 会让半截数据直接过关，
+// 客户端就会出现「盒号莫名变少」。这里要求至少 80 条且每条都有 Box_id。
+function validBoxList(v) {
+  if (!Array.isArray(v) || v.length < 80) return false;
+  let ok = 0;
+  for (const b of v) {
+    if (b && typeof b === 'object' && String(b.Box_id || '').trim()) ok++;
+  }
+  return ok >= 80;
 }
 
 async function fetchFirstOk(list, good, validate) {
@@ -52,7 +71,7 @@ async function fetchFirstOk(list, good, validate) {
 }
 
 const TTL_MS = 5 * 60 * 1000;
-const FETCH_TIMEOUT = 12000;
+const FETCH_TIMEOUT = 8000;
 
 // FNV-1a → 8 位十六进制。用于比对，不用于安全用途。
 export function hash(str) {
@@ -93,7 +112,12 @@ async function fetchJson(url) {
   try {
     const res = await fetch(url, {
       signal: ctrl.signal,
-      headers: { 'User-Agent': 'arknights-passport-sync/1.0', Accept: 'application/json' }
+      headers: { 'User-Agent': 'arknights-passport-sync/1.0', Accept: 'application/json' },
+      // Workers 运行时的边缘缓存选项：raw.githubusercontent 是跨境回源，同一 colo
+      // 内第二次取同一文件直接命中 CF 缓存（通常 <10ms）。60s 与下面 loadBoxData
+      // 的 5 分钟内存缓存叠加，等于「每 colo 每 60s 最多跨境一次」。
+      // 不支持的 runtime（本地 wrangler / 单测）会忽略这个字段，不影响功能。
+      cf: { cacheEverything: true, cacheTtl: 60 }
     });
     if (!res.ok) return null;
     return JSON.parse(await res.text());
@@ -116,10 +140,10 @@ export async function loadBoxData() {
     return _cache.data;
   }
 
-  const picked = await fetchFirstOk(BOX_UPSTREAMS, _goodBoxUrl, Array.isArray);
+  const picked = await fetchFirstOk(BOX_UPSTREAMS, _goodBoxUrl, validBoxList);
   let raw = picked.data;
   if (picked.url) _goodBoxUrl = picked.url;
-  if (!Array.isArray(raw)) {
+  if (!validBoxList(raw)) {
     // 拉了但失败：旧缓存还可用就继续用，避免上游抖动导致接口整体不可用
     return _cache.data || null;
   }

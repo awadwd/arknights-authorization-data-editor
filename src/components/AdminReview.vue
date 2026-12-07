@@ -134,6 +134,15 @@
             </div>
           </div>
 
+          <!-- 用户名 / 公开署名意愿 -->
+          <div v-if="feedback.userName" class="info-row">
+            <label>用户名:</label>
+            <span class="contact">{{ feedback.userName }}</span>
+            <span class="credit-flag" :class="feedback.allowCredit ? 'on' : 'off'">
+              {{ feedback.allowCredit ? '同意公开署名（满 3 次上玩家贡献）' : '不公开署名' }}
+            </span>
+          </div>
+
           <!-- 联系方式 -->
           <div v-if="feedback.contact" class="info-row">
             <label>联系方式:</label>
@@ -757,6 +766,22 @@ export default {
 
 .contact {
   color: #409EFF;
+}
+
+/* 用户名旁边的公开署名意愿标签：审核时一眼看清这条能不能计入玩家贡献 */
+.credit-flag {
+  margin-left: 10px;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+.credit-flag.on {
+  color: #2e7d32;
+  background: #e8f5e9;
+}
+.credit-flag.off {
+  color: #8a8f99;
+  background: #f2f3f5;
 }
 
 .time {
