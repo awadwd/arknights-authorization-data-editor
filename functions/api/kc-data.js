@@ -1,9 +1,4 @@
 // AUTO-GENERATED from 知晓云 API. Do not edit by hand.
-//
-// 2026-12-07 性能改造：这张表的数据本身几分钟才变一次，但原来转发分支写的是
-// Cache-Control: no-store —— 等于每次都打到 Functions、再跨境回知晓云，单次 1.2~2.0s。
-// We分析实测 kc 系列五项占了首页总耗时的 65%。现在改成按表分级 TTL + 节点级边缘缓存。
-import { edgeGet, edgePut } from "./_lib/edgeCache.js";
 // 数据来源：知晓云数据表 (KNOW_CLOUD_BASE)
 // 由 /api/admin/sync 或 /api/admin/tables 自动生成
 export const KC_DATA = {
@@ -259,7 +254,7 @@ export const KC_DATA = {
   ],
   "AiToolsConfig": [
     {
-      "Enabled": true,
+      "Enabled": false,
       "_id": "6996dc2d965f3bcec9cee078",
       "created_at": 1771494445,
       "created_by": 91866855,
@@ -267,7 +262,7 @@ export const KC_DATA = {
       "read_perm": [
         "user:anonymous"
       ],
-      "updated_at": 1796482621,
+      "updated_at": 1796655660,
       "write_perm": []
     }
   ]
@@ -288,32 +283,13 @@ export const KC_TABLES = [
 var KNOW_CLOUD_BASE = "https://21680db9b1362913357c.myminapp.com/hserve/v2.2";
 var KNOW_CLOUD_CLIENT_ID = "21680db9b1362913357c";
 
-// 按表分 TTL：配置/版本类 5 分钟足够（改完后台也能在 5 分钟内生效）；
-// 公告类留 2 分钟，避免新公告压太久。
-var KC_TTL = {
-  "Version": 300,
-  "SearchWord_Version": 300,
-  "Guess_Version": 300,
-  "AiToolsConfig": 300,
-  "choearth_notice": 120,
-  "more_notice": 120,
-  "questionnaire": 120,
-  "224660": 120
-};
-
-function ttlFor(table) {
-  return KC_TTL[table] || 120;
-}
-
-function sendJson(data, status, maxAge) {
+function sendJson(data, status) {
   return new Response(JSON.stringify(data), {
     status: status || 200,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": "*",
-      // maxAge=0 用 no-store：回源失败时的空结果绝不能被缓存，
-      // 否则一次上游抽风会让整条链路 1~5 分钟都拿到空数组。
-      "Cache-Control": maxAge === 0 ? "no-store" : "public, max-age=" + (maxAge === undefined ? 60 : maxAge)
+      "Cache-Control": "public, max-age=60"
     }
   });
 }
@@ -341,7 +317,7 @@ function applyQuery(rows, url) {
   return result;
 }
 
-async function fallbackToKnowCloud(table, ttl) {
+async function fallbackToKnowCloud(table) {
   try {
     var resp = await fetch(
       KNOW_CLOUD_BASE + "/table/" + encodeURIComponent(table) + "/record/",
@@ -360,51 +336,25 @@ async function fallbackToKnowCloud(table, ttl) {
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           "Access-Control-Allow-Origin": "*",
-          // 原来这里是 no-store：小程序 / CDN 都不缓存，每次都要跨境回源
-          "Cache-Control": "public, max-age=" + (ttl || 120)
+          "Cache-Control": "no-store"
         }
       });
     }
   } catch (e) {}
-  return sendJson({ objects: [] }, 200, 0);
+  return sendJson({ objects: [] }, 200);
 }
 
 export async function onRequest(context) {
-  var request = context.request;
-  if (request.method === "OPTIONS") {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type"
-      }
-    });
-  }
-
-  var pathname = new URL(request.url).pathname;
+  var pathname = new URL(context.request.url).pathname;
   var match = pathname.match(/^\/api\/kc\/([^\/]+)/);
   if (!match) {
-    return sendJson({ error: "unknown route: " + pathname }, 404, 0);
+    return sendJson({ error: "unknown route: " + pathname }, 404);
   }
   var table = decodeURIComponent(match[1]);
-  var ttl = ttlFor(table);
-
-  // ① 节点级边缘缓存（跨 isolate 生效）。kc 的回源是跨境到知晓云，
-  //    一次 1~2s；命中缓存只要几毫秒，这是首页耗时最大的一块。
-  var qs = new URL(request.url).search || "";
-  var cacheKey = "kc:" + table + ":" + qs;
-  var cached = await edgeGet(cacheKey);
-  if (cached) return cached;
-
-  var res;
   var rows = KC_DATA[table];
   if (rows && Array.isArray(rows)) {
-    res = sendJson({ objects: applyQuery(rows, request.url) }, 200, ttl);
-  } else {
-    res = await fallbackToKnowCloud(table, ttl);
+    var result = applyQuery(rows, context.request.url);
+    return sendJson({ objects: result });
   }
-
-  await edgePut(context, cacheKey, res, ttl);
-  return res;
+  return await fallbackToKnowCloud(table);
 }
