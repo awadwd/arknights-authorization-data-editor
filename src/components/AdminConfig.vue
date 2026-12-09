@@ -270,6 +270,38 @@
           </div>
         </div>
 
+        <!-- 首页消息（近期消息卡的人工兜底） -->
+        <div class="panel">
+          <h3 class="panel-title">首页消息（近期消息卡）</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">人工覆盖</label>
+              <label class="switch">
+                <input type="checkbox" v-model="config.homeNotice.enabled" />
+                <span class="slider"></span>
+              </label>
+              <span class="form-hint">默认关：客户端按 Box_Id.json 的复刻/上新日期自动算，不读这里。</span>
+            </div>
+            <div class="form-group">
+              <label class="form-label">日期</label>
+              <input class="form-input" v-model="config.homeNotice.date" placeholder="2026-12-04" />
+              <span class="form-hint">客户端按这个日期算「还有 N 天 / 已过去 N 天」。</span>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">标题</label>
+            <input class="form-input" v-model="config.homeNotice.title" placeholder="如 39.0 复刻" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">说明（可空）</label>
+            <input class="form-input" v-model="config.homeNotice.sub" placeholder="如 不思议童话满赠特典 12.04–12.17" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">跳转链接（可空）</label>
+            <input class="form-input" v-model="config.homeNotice.url" placeholder="留空用客户端内置的官方旗舰店链接" />
+          </div>
+          <span class="form-hint">打开开关才会覆盖；关掉即刻回到「程序自动上下架」。</span>
+        </div>
         <!-- 通知 -->
         <div class="panel">
           <h3 class="panel-title">通知（PushPlus）</h3>
@@ -279,6 +311,7 @@
               <input class="form-input" type="password" v-model="config.notify.pushplusToken"
                 :placeholder="config.notify.pushplusConfigured ? '已配置（留空 = 不修改）' : '粘贴 token，收到新反馈时推微信'" />
               <span class="form-hint">也可以配环境变量 PUSHPLUS_TOKEN（优先）。填在这里会写进 KV，不会进仓库。</span>
+              <span class="form-hint" :style="pushState.configured ? '' : 'color:#d14808'">{{ pushStatusText }}</span>
             </div>
             <div class="form-group">
               <label class="form-label">新反馈推送</label>
@@ -294,6 +327,7 @@
           </button>
           <span v-if="testPushMsg" class="badge badge-connected" style="margin-left:8px;">{{ testPushMsg }}</span>
           <span v-if="testPushErr" class="save-error" style="margin-left:8px;">{{ testPushErr }}</span>
+          <span v-if="pushLastText" class="form-hint" style="display:block;margin-top:10px;">{{ pushLastText }}</span>
         </div>
 
         <!-- Save -->
@@ -361,9 +395,26 @@ export default {
       testingPush: false,
       testPushMsg: '',
       testPushErr: '',
+      // 服务端推送诊断：有没有 token、上次真推是什么结果
+      pushState: { configured: false, fromEnv: false, fromKv: false, last: null },
     }
   },
   computed: {
+    pushStatusText() {
+      const st = this.pushState || {}
+      if (st.fromEnv) return '✓ 服务端：已配置（来自环境变量 PUSHPLUS_TOKEN）'
+      if (st.fromKv) return '✓ 服务端：已配置（来自本页保存）'
+      return '✗ 服务端：还没有 token，工单不会推微信'
+    },
+    pushLastText() {
+      const l = this.pushState && this.pushState.last
+      if (!l || !l.at) return ''
+      const t = this.formatTime(l.at)
+      if (l.ok) return '最近一次推送：' + t + ' 成功'
+      if (l.skipped === 'duplicate') return '最近一次推送：' + t + ' 重复工单，已跳过'
+      if (l.skipped === 'no-token') return '最近一次推送：' + t + ' 失败（当时还没有 token）'
+      return '最近一次推送：' + t + ' 失败（' + (l.msg || '未知原因') + '）'
+    },
     serverAutoSyncText() {
       const s = this.serverAutoSync
       if (!s) return ''
@@ -396,6 +447,7 @@ export default {
     this.authReady = true
     if (this.isOwnerAuth) {
       await this.load()
+      await this.loadPushState()
       await this.loadSyncStatus()
       await this.loadTables()
       // 打开本页时如果已经超过同步间隔，自动补跑一次（不依赖任何外部定时器）
@@ -427,6 +479,10 @@ export default {
         appVersion: {
           latest: '', minVersion: '', force: false, notes: [], releasedAt: '', apkUrl: '',
           ...(raw.appVersion || {}),
+        },
+        homeNotice: {
+          enabled: false, title: '', date: '', sub: '', url: '',
+          ...(raw.homeNotice || {}),
         },
         // token 永远从空开始：服务端返回的是 '***'，回填进输入框再保存会把真的 token 覆盖成星号
         notify: (() => {
@@ -632,14 +688,44 @@ export default {
         this.tableError = e.message
       }
     },
+    async loadPushState() {
+      try {
+        const { data } = await axios.get('/api/admin/push-test')
+        if (data && data.success) {
+          this.pushState = {
+            configured: !!data.configured,
+            fromEnv: !!data.fromEnv,
+            fromKv: !!data.fromKv,
+            last: data.last || null,
+          }
+        }
+      } catch (e) { /* 诊断接口挂了不影响页面 */ }
+    },
     async testPush() {
       this.testingPush = true
       this.testPushMsg = ''
       this.testPushErr = ''
+      const typed = String((this.config && this.config.notify && this.config.notify.pushplusToken) || '').trim()
+      const fresh = !!typed && typed !== '***'
       try {
-        const { data } = await axios.post('/api/admin/push-test', {})
+        // 关键：输入框里刚粘贴的 token 先存进 KV 再测。
+        // 原来直接打测试接口，token 还在本地、没落库，接口只会回「还没有配置 token」。
+        if (fresh) {
+          const saved = await setAdminConfig({
+            notify: { pushplusToken: typed, feedbackPush: this.config.notify.feedbackPush !== false },
+          })
+          if (!saved || !saved.success) {
+            this.testPushErr = (saved && saved.error) || 'token 保存失败'
+            return
+          }
+          // 存完清空输入框（服务端返回的是 ***，回填再保存会把真 token 覆盖掉）
+          this.config.notify.pushplusToken = ''
+          this.config.notify.pushplusConfigured = true
+        }
+        // 同时把 token 放进请求体：KV 是全球最终一致，刚写完可能读到旧值
+        const { data } = await axios.post('/api/admin/push-test', fresh ? { token: typed } : {})
         if (data && data.success) {
-          this.testPushMsg = '✓ 已发送，去微信看看'
+          this.testPushMsg = fresh ? '✓ 已保存并发送，去微信看看' : '✓ 已发送，去微信看看'
           setTimeout(() => { this.testPushMsg = '' }, 6000)
         } else {
           this.testPushErr = (data && data.error) || '发送失败'
@@ -648,6 +734,7 @@ export default {
         this.testPushErr = (e.response && e.response.data && e.response.data.error) || e.message
       } finally {
         this.testingPush = false
+        this.loadPushState()
       }
     },
     async saveTable() {

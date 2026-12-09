@@ -20,6 +20,8 @@ import { getAppConfig } from './appConfig.js';
 const ENDPOINT = 'https://www.pushplus.plus/send';
 const TIMEOUT_MS = 6000;
 const DEDUPE_TTL_SEC = 900;
+// 最近一次推送的结果，后台配置页拿来做「推没推、为什么没推」的诊断
+const LAST_KEY = 'push:last';
 
 /** 拼 HTML 时的转义，避免用户填的昵称/描述把消息结构弄坏 */
 export function esc(s) {
@@ -71,16 +73,50 @@ async function markSent(env, key) {
 }
 
 /**
+ * 把「上一次推送的结果」落进 KV，供后台配置页展示。
+ * 只是诊断用：写失败一律吞掉，绝不影响主流程。
+ * 只记结果、不记 token。
+ */
+async function recordLast(env, result, meta) {
+  if (!env || !env.AUTH_STORE) return;
+  try {
+    await env.AUTH_STORE.put(LAST_KEY, JSON.stringify({
+      at: new Date().toISOString(),
+      ok: !!result.ok,
+      skipped: result.skipped || '',
+      code: result.code,
+      msg: String(result.msg || result.error || '').slice(0, 200),
+      title: String((meta && meta.title) || '').slice(0, 60),
+      kind: (meta && meta.kind) || '',
+    }), { expirationTtl: 60 * 60 * 24 * 7 });
+  } catch (e) { /* 诊断信息写失败不影响推送结论 */ }
+}
+
+export async function getLastPush(env) {
+  if (!env || !env.AUTH_STORE) return null;
+  try {
+    const raw = await env.AUTH_STORE.get(LAST_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
  * 发一条 PushPlus。
  * @param {any} env Cloudflare Pages 的 env
- * @param {{title?:string, content:string, template?:'html'|'txt'|'markdown'|'json', dedupeKey?:string}} opts
+ * @param {{token?:string, title?:string, content:string, template?:'html'|'txt'|'markdown'|'json', dedupeKey?:string, kind?:string}} opts
+ *        opts.token 传了就直接用（后台点「测试」时 token 可能还没落进 KV）
  * @returns {Promise<{ok:boolean, skipped?:string, error?:string, msg?:string, code?:number}>}
  */
 export async function pushAdmin(env, opts) {
   const o = opts || {};
   try {
-    const token = await resolvePushToken(env);
-    if (!token) return { ok: false, skipped: 'no-token' };
+    const token = String(o.token || '').trim() || await resolvePushToken(env);
+    if (!token) {
+      await recordLast(env, { ok: false, skipped: 'no-token' }, o);
+      return { ok: false, skipped: 'no-token' };
+    }
 
     const dedupeKey = o.dedupeKey || '';
     if (dedupeKey && (await alreadySent(env, dedupeKey))) {
@@ -117,16 +153,21 @@ export async function pushAdmin(env, opts) {
     const ok = res.ok && (data.code === 200 || data.code === undefined);
     if (ok) {
       await markSent(env, dedupeKey);
-      return { ok: true, code: data.code, msg: data.msg || '' };
+      const r = { ok: true, code: data.code, msg: data.msg || '' };
+      await recordLast(env, r, o);
+      return r;
     }
-    return {
+    const bad = {
       ok: false,
       code: data.code,
       msg: data.msg || data.raw || ('HTTP ' + res.status),
     };
+    await recordLast(env, bad, o);
+    return bad;
   } catch (e) {
     const msg = (e && e.name === 'AbortError') ? 'pushplus timeout' : ((e && e.message) || 'push failed');
     console.warn('[pushplus]', msg);
+    await recordLast(env, { ok: false, error: msg }, o);
     return { ok: false, error: msg };
   }
 }
