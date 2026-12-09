@@ -425,10 +425,13 @@ export default {
         if (result && result.success) {
           this.feedbacks.splice(0, this.feedbacks.length, ...(result.data || []))
           const c = result.cleanup
+          if (c && c.days) this.retentionDays = c.days
           if (c && c.ok && c.removed && c.removed.length) {
             console.log('自动清理已拒绝反馈:', c.removed.length, '条')
+            this.$nextTick(() => {})
           }
-          this.$nextTick(() => {})
+          // 注意：cleanup 可能是 {skipped:true}（12 小时节流内），此时 days 不回来，
+          // 维护条继续用默认 30 —— 只是文案，不影响实际清理逻辑。
         }
       } catch (e) {
         console.error('加载反馈失败:', e)
