@@ -43,17 +43,38 @@ export async function fetchKnowCloudTable(table) {
   return null;
 }
 
+// kc-data.js 的运行时部分。这段会被原样嵌进 functions/api/kc-data.js，
+// 所以**改缓存策略要改这里**：直接改 kc-data.js 会被自动同步覆盖（2026-12-07 被冲掉过一次）。
 const HANDLERS = `// ===== 自建 API 路由 =====
 var KNOW_CLOUD_BASE = "https://21680db9b1362913357c.myminapp.com/hserve/v2.2";
 var KNOW_CLOUD_CLIENT_ID = "21680db9b1362913357c";
 
-function sendJson(data, status) {
+// 按表分 TTL：配置/版本类 5 分钟足够（改完后台也能在 5 分钟内生效）；
+// 公告类留 2 分钟，避免新公告压太久。
+var KC_TTL = {
+  "Version": 300,
+  "SearchWord_Version": 300,
+  "Guess_Version": 300,
+  "AiToolsConfig": 300,
+  "choearth_notice": 120,
+  "more_notice": 120,
+  "questionnaire": 120,
+  "224660": 120
+};
+
+function ttlFor(table) {
+  return KC_TTL[table] || 120;
+}
+
+function sendJson(data, status, maxAge) {
   return new Response(JSON.stringify(data), {
     status: status || 200,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": "*",
-      "Cache-Control": "public, max-age=60"
+      // maxAge=0 用 no-store：回源失败时的空结果绝不能被缓存，
+      // 否则一次上游抽风会让整条链路 1~5 分钟都拿到空数组。
+      "Cache-Control": maxAge === 0 ? "no-store" : "public, max-age=" + (maxAge === undefined ? 60 : maxAge)
     }
   });
 }
@@ -81,7 +102,7 @@ function applyQuery(rows, url) {
   return result;
 }
 
-async function fallbackToKnowCloud(table) {
+async function fallbackToKnowCloud(table, ttl) {
   try {
     var resp = await fetch(
       KNOW_CLOUD_BASE + "/table/" + encodeURIComponent(table) + "/record/",
@@ -100,33 +121,62 @@ async function fallbackToKnowCloud(table) {
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           "Access-Control-Allow-Origin": "*",
-          "Cache-Control": "no-store"
+          // 原来这里是 no-store：小程序 / CDN 都不缓存，每次都要跨境回源
+          "Cache-Control": "public, max-age=" + (ttl || 120)
         }
       });
     }
   } catch (e) {}
-  return sendJson({ objects: [] }, 200);
+  return sendJson({ objects: [] }, 200, 0);
 }
 
 export async function onRequest(context) {
-  var pathname = new URL(context.request.url).pathname;
+  var request = context.request;
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type"
+      }
+    });
+  }
+
+  var pathname = new URL(request.url).pathname;
   var match = pathname.match(/^\\/api\\/kc\\/([^\\/]+)/);
   if (!match) {
-    return sendJson({ error: "unknown route: " + pathname }, 404);
+    return sendJson({ error: "unknown route: " + pathname }, 404, 0);
   }
   var table = decodeURIComponent(match[1]);
+  var ttl = ttlFor(table);
+
+  // ① 节点级边缘缓存（跨 isolate 生效）。kc 的回源是跨境到知晓云，
+  //    一次 1~2s；命中缓存只要几毫秒，这是首页耗时最大的一块。
+  var qs = new URL(request.url).search || "";
+  var cacheKey = "kc:" + table + ":" + qs;
+  var cached = await edgeGet(cacheKey);
+  if (cached) return cached;
+
+  var res;
   var rows = KC_DATA[table];
   if (rows && Array.isArray(rows)) {
-    var result = applyQuery(rows, context.request.url);
-    return sendJson({ objects: result });
+    res = sendJson({ objects: applyQuery(rows, request.url) }, 200, ttl);
+  } else {
+    res = await fallbackToKnowCloud(table, ttl);
   }
-  return await fallbackToKnowCloud(table);
+
+  await edgePut(context, cacheKey, res, ttl);
+  return res;
 }
 `;
 
 // 生成完整 kc-data.js 文件内容（KC_DATA 动态，handlers 静态）
 export function buildKcDataJs(kcData) {
   const header = `// AUTO-GENERATED from 知晓云 API. Do not edit by hand.
+// 由 functions/api/_lib/kcGen.js 生成；运行时逻辑改动请改那边，
+// 直接改本文件会被「sync: update kc-data from 知晓云」整文件覆盖。
+import { edgeGet, edgePut } from "./_lib/edgeCache.js";
 // 数据来源：知晓云数据表 (KNOW_CLOUD_BASE)
 // 由 /api/admin/sync 或 /api/admin/tables 自动生成
 export const KC_DATA = ${JSON.stringify(kcData, null, 2)};
