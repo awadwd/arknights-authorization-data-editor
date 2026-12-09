@@ -2,6 +2,8 @@
 import { getAppConfig } from './_lib/appConfig.js';
 import { pushAdmin, esc } from './_lib/pushplus.js';
 import { clientInfo, isBlocked } from './_lib/abuseGuard.js';
+import { verifyRequest } from './_lib/auth.js';
+import { maybePurgeRejected } from './_lib/feedbackCleanup.js';
 
 // 反馈存储仓库固定为部署仓库自身（即本 Pages 项目对应的 GitHub 仓库）
 const FEEDBACK_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor' };
@@ -211,11 +213,20 @@ export async function onRequestPost(context) {
           title: '新反馈 · ' + feedback.type + ' · ' + feedback.boxId,
           content: buildFeedbackHtml(feedback, origin),
           dedupeKey: 'feedback:' + feedback.id,
+          kind: 'feedback',
         });
       }
     } catch (e) {
       console.error('推送新反馈失败:', e && e.message);
     }
+
+    // 顺手清一次「已拒绝 + 超过保留期」的老工单。feedback.json 是整文件读写，
+    // 堆得越大，每次提交和每次打开审核后台都越慢。放 waitUntil 里异步跑，
+    // 不拖慢这次响应；内部有 12 小时节流 + sha 冲突重试，失败不影响提交结果。
+    try {
+      const purge = maybePurgeRejected(env).catch(() => {});
+      if (typeof context.waitUntil === 'function') context.waitUntil(purge);
+    } catch (e) { /* 清理永远不能影响提交 */ }
 
     return new Response(JSON.stringify({
       success: true,
@@ -248,6 +259,25 @@ export async function onRequestPost(context) {
 export async function onRequestGet(context) {
   try {
     const { env } = context;
+
+    // 审核后台打开列表时带 ?cleanup=1：先同步清一次再读，省得把已经被忽略的
+    // 老工单反复传给前端。必须 owner 令牌，否则公开接口变成「谁都能写一次文件」。
+    let cleanup = null;
+    let url = null;
+    try { url = new URL(context.request.url); } catch (e) {}
+    if (url && url.searchParams.get('cleanup') === '1') {
+      let auth = null;
+      try { auth = await verifyRequest(context.request); } catch (e) {}
+      if (auth && auth.isOwner) {
+        try {
+          const days = Number(url.searchParams.get('days')) || undefined;
+          // 走节流版：后台每次刷新都带 cleanup=1，不加节流就变成每刷一次读一遍大文件
+          cleanup = await maybePurgeRejected(env, { days });
+        } catch (e) {
+          cleanup = { ok: false, error: (e && e.message) || 'cleanup failed' };
+        }
+      }
+    }
 
     const githubToken = env.GITHUB_TOKEN;
     if (!githubToken) {
@@ -301,7 +331,8 @@ export async function onRequestGet(context) {
 
       return new Response(JSON.stringify({
         success: true,
-        data: data
+        data: data,
+        cleanup: cleanup
       }), {
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
@@ -311,7 +342,8 @@ export async function onRequestGet(context) {
     } else if (getResponse.status === 404) {
       return new Response(JSON.stringify({
         success: true,
-        data: []
+        data: [],
+        cleanup: cleanup
       }), {
         headers: {
           'Content-Type': 'application/json; charset=utf-8',

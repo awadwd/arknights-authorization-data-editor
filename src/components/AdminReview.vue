@@ -53,6 +53,22 @@
       >
         已拒绝
       </button>
+      <div class="sort-group">
+        <span class="sort-label">排序</span>
+        <select class="sort-select" v-model="sortMode">
+          <option value="newest">最新提交在前</option>
+          <option value="oldest">最早提交在前</option>
+          <option value="reviewed">最近审核在前</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- 维护条：已拒绝的工单留着只会拖慢列表，超过保留期自动清掉 -->
+    <div class="maintenance-bar">
+      <span class="maintenance-text">已拒绝且超过 {{ retentionDays }} 天的反馈，会在提交新反馈或打开本页时自动清理。</span>
+      <button class="maintenance-btn" :disabled="purging" @click="purgeOldFeedbacks">
+        {{ purging ? '清理中…' : '立即清理' }}
+      </button>
     </div>
 
     <!-- 反馈列表 -->
@@ -70,7 +86,7 @@
 
       <div 
         v-for="(feedback, index) in filteredFeedbacks" 
-        :key="index"
+        :key="feedback.id || index"
         class="feedback-card"
         :class="'status-' + feedback.status"
       >
@@ -80,6 +96,9 @@
             <span class="feedback-id">#{{ index + 1 }}</span>
             <span class="feedback-box">盒号: {{ feedback.boxId }}</span>
             <span class="feedback-type">{{ feedback.type }}</span>
+            <span class="feedback-time" :title="fullTime(feedback.createTime)">{{
+              relTime(feedback.createTime)
+            }}</span>
           </div>
           <span class="feedback-status" :class="feedback.status">
             {{ getStatusText(feedback.status) }}
@@ -260,6 +279,30 @@
 <script>
 import axios from 'axios'
 
+// 时间字段可能有两种形态：毫秒时间戳（数字或数字字符串）、ISO 字符串。
+// 统一成一个可比数值，拿不到就返回 0 —— 排序时自然沉到最后，不会因为 NaN 让整个
+// sort 的比较函数变成不确定顺序。
+function toTs(v) {
+  if (v === null || v === undefined || v === '') return 0
+  if (typeof v === 'number') return v > 1e12 ? v : v * 1000
+  const str = String(v).trim()
+  if (/^\d{10,}$/.test(str)) {
+    const n = Number(str)
+    return n > 1e12 ? n : n * 1000
+  }
+  const t = Date.parse(str)
+  return isNaN(t) ? 0 : t
+}
+
+function reviewedAt(f) {
+  const ri = (f && f.reviewInfo) || {}
+  return ri.reviewTime || ri.updateTime || f.rejectTime || f.reviewTime || f.updateTime || 0
+}
+
+function pad2(n) {
+  return n < 10 ? '0' + n : '' + n
+}
+
 export default {
   name: 'AdminReview',
   props: {
@@ -281,7 +324,13 @@ export default {
       diffCtx: { feedback: null, diffs: [], target: null, hints: [], matchedBoxId: '' },
       approving: false,
       approveError: '',
-      blockedList: []
+      blockedList: [],
+      purging: false,
+      retentionDays: 30,
+      // 列表排序：newest（默认）/ oldest / reviewed。
+      // 以前直接按接口数组顺序渲染，feedback.json 是追加写的 → 等于「最旧在前」，
+      // 新反馈永远沉在最后一页，处理起来很别扭。
+      sortMode: 'newest'
     }
   },
   computed: {
@@ -295,10 +344,19 @@ export default {
       return this.feedbacks.filter(f => f.status === 'rejected').length
     },
     filteredFeedbacks() {
-      if (this.currentFilter === 'all') {
-        return this.feedbacks
+      const list = this.currentFilter === 'all'
+        ? this.feedbacks.slice()
+        : this.feedbacks.filter(f => f.status === this.currentFilter)
+      const mode = this.sortMode
+      if (mode === 'oldest') {
+        list.sort((a, b) => toTs(a.createTime) - toTs(b.createTime))
+      } else if (mode === 'reviewed') {
+        // 最近审核在前；没审过的（没有 reviewTime）一律排后面
+        list.sort((a, b) => toTs(reviewedAt(b)) - toTs(reviewedAt(a)))
+      } else {
+        list.sort((a, b) => toTs(b.createTime) - toTs(a.createTime))
       }
-      return this.feedbacks.filter(f => f.status === this.currentFilter)
+      return list
     }
   },
   mounted() {
@@ -361,29 +419,76 @@ export default {
     // 加载反馈数据
     async loadFeedbacks() {
       try {
-        // 使用相对路径（同一域名下）
-        const response = await fetch('/api/feedback')
-        
-        if (response.ok) {
-          const result = await response.json()
-          if (result.success) {
-            // 使用 splice 确保响应式更新
-            this.feedbacks.splice(0, this.feedbacks.length, ...(result.data || []))
-            console.log('加载反馈成功:', this.feedbacks.length, '条')
-            
-            // 强制重新渲染
-            this.$nextTick(() => {
-              console.log('组件已重新渲染')
-            })
+        // 走 axios：Authorization 由 App.vue 拦截器统一带上，后端才认得出 owner
+        // cleanup=1：先同步清一次「已拒绝 + 超期」的老工单，再把精简后的列表返回
+        const { data: result } = await axios.get('/api/feedback', { params: { cleanup: 1 } })
+        if (result && result.success) {
+          this.feedbacks.splice(0, this.feedbacks.length, ...(result.data || []))
+          const c = result.cleanup
+          if (c && c.ok && c.removed && c.removed.length) {
+            console.log('自动清理已拒绝反馈:', c.removed.length, '条')
           }
-        } else {
-          console.error('加载反馈失败:', response.status, response.statusText)
-          const errorText = await response.text()
-          console.error('错误详情:', errorText)
+          this.$nextTick(() => {})
         }
       } catch (e) {
         console.error('加载反馈失败:', e)
-        console.error('错误详情:', e.message)
+      }
+    },
+
+    // 「12-09 11:32」；跨年才带年份，免得每行都一堆字
+    fullTime(v) {
+      const t = toTs(v)
+      if (!t) return ''
+      const d = new Date(t)
+      return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+        ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+    },
+
+    // 相对时间：新提交一眼能看出「几分钟前」，比一串绝对时间好扫
+    relTime(v) {
+      const t = toTs(v)
+      if (!t) return ''
+      const diff = Date.now() - t
+      if (diff < 0) return this.fullTime(v)
+      const min = Math.floor(diff / 60000)
+      if (min < 1) return '刚刚'
+      if (min < 60) return min + ' 分钟前'
+      const hr = Math.floor(min / 60)
+      if (hr < 24) return hr + ' 小时前'
+      const day = Math.floor(hr / 24)
+      if (day < 8) return day + ' 天前'
+      const d = new Date(t)
+      const now = new Date()
+      if (d.getFullYear() === now.getFullYear()) {
+        return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
+      }
+      return this.fullTime(v)
+    },
+
+    // 立即清理：先 dryRun 拿清单，确认后再真删
+    async purgeOldFeedbacks() {
+      if (this.purging) return
+      this.purging = true
+      try {
+        const { data: d } = await axios.post('/api/admin/cleanup-feedback', { dryRun: true })
+        if (!d || !d.success) throw new Error((d && d.error) || '预览失败')
+        if (!d.removedCount) {
+          alert('没有需要清理的反馈（共 ' + (d.total || 0) + ' 条，保留 ' + (d.kept || 0) + ' 条）')
+          return
+        }
+        const sample = (d.removed || []).slice(0, 8)
+          .map(x => '#' + x.id + '  ' + (x.boxId || '') + '  ' + (x.type || '') + '  ' + (x.rejectedAt || '').slice(0, 10))
+          .join('\n')
+        const more = d.removedCount > 8 ? '\n…共 ' + d.removedCount + ' 条' : ''
+        if (!confirm('将删除 ' + d.removedCount + ' 条「已拒绝且超过 ' + (d.days || 30) + ' 天」的反馈：\n\n' + sample + more + '\n\n确定删除？（不可撤销，但删的都是已拒绝的）')) return
+        const { data: r } = await axios.post('/api/admin/cleanup-feedback', {})
+        if (!r || !r.success) throw new Error((r && r.error) || '清理失败')
+        alert('已清理 ' + r.removedCount + ' 条，剩余 ' + r.kept + ' 条')
+        await this.loadFeedbacks()
+      } catch (e) {
+        alert('清理失败：' + ((e.response && e.response.data && e.response.data.error) || e.message))
+      } finally {
+        this.purging = false
       }
     },
 
@@ -575,6 +680,57 @@ export default {
 }
 
 /* 筛选按钮 */
+.maintenance-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #f7f8fa;
+  border: 1px solid #e6e8ee;
+}
+.maintenance-text { font-size: 13px; color: #6b7688; line-height: 1.5; }
+.maintenance-btn {
+  flex: none;
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid #d7dbe3;
+  background: #fff;
+  color: #4a5261;
+  font-size: 13px;
+  cursor: pointer;
+}
+.maintenance-btn:hover:not(:disabled) { border-color: #b9c0cc; color: #2f3542; }
+.maintenance-btn:disabled { opacity: .55; cursor: default; }
+
+.sort-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.sort-label { font-size: 13px; color: #6b7688; }
+.sort-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #d7dbe3;
+  background: #fff;
+  color: #2f3542;
+  font-size: 13px;
+  cursor: pointer;
+  outline: none;
+}
+.sort-select:focus { border-color: #b9c0cc; }
+
+.feedback-time {
+  font-size: 12px;
+  color: #98a1b0;
+  white-space: nowrap;
+}
+
 .filter-section {
   display: flex;
   gap: 8px;

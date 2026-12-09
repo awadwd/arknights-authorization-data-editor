@@ -29,6 +29,9 @@ export const DEFAULT_CONFIG = {
   feedback: {
     storagePath: 'feedback.json',
     branch: 'master',
+    // 已拒绝工单的保留天数：超过它就在下次提交/打开审核后台时被清掉。
+    // 之所以要有这条：feedback.json 是整文件读写，拒绝的工单没人再看，纯粹拖慢每次读写。
+    retentionDays: 30,
   },
   // 自动同步：定时从知晓云拉数据表 -> 重写 kc-data.js
   // 频率以 intervalMinutes 为准（Cron/Workflow 都读它），schedule 只作展示
@@ -104,6 +107,17 @@ export const DEFAULT_CONFIG = {
     notes: [],             // 更新说明，一行一条
     releasedAt: '',
     apkUrl: '',            // App 端下载页，留空则用 GitHub Release 页
+  },
+
+  // 首页「近期消息」的人工兜底。
+  // 默认 enabled=false：客户端按 Box_Id.json 的 release_date / replicate_date 自己算上下架，
+  // 不读服务端。只有这里打开且填了内容，客户端才用手填的这条覆盖自动结果。
+  homeNotice: {
+    enabled: false,
+    title: '',             // 例：39.0 复刻
+    date: '',              // 2026-12-04，客户端据此算「还有 N 天 / 已过去 N 天」
+    sub: '',               // 一句话说明，可空
+    url: '',               // 留空用客户端内置的官方旗舰店链接
   },
   // 管理员通知：新反馈工单直接推微信（PushPlus）
   // token 也可以放环境变量 PUSHPLUS_TOKEN，环境变量优先；两边都没有就静默跳过。
