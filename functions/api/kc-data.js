@@ -257,7 +257,7 @@ export const KC_DATA = {
   ],
   "AiToolsConfig": [
     {
-      "Enabled": false,
+      "Enabled": true,
       "_id": "6996dc2d965f3bcec9cee078",
       "created_at": 1771494445,
       "created_by": 91866855,
@@ -265,7 +265,7 @@ export const KC_DATA = {
       "read_perm": [
         "user:anonymous"
       ],
-      "updated_at": 1796655660,
+      "updated_at": 1796971408,
       "write_perm": []
     }
   ]
