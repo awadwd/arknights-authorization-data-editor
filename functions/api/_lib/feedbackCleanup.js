@@ -18,6 +18,7 @@
 // 409（sha 过期）。撞了就重读一次重算，第二次还失败就放弃 —— 下次触发自会再来。
 
 import { getAppConfig } from './appConfig.js';
+import { toTs } from './timeParse.js';
 
 const REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor' };
 const DEFAULT_DAYS = 30;
@@ -62,6 +63,10 @@ export function isRejected(f) {
 /**
  * 拒绝时间：优先 reviewInfo.reviewTime（改状态时写入），再退几个常见字段，
  * 最后退 createTime。拿不到任何时间戳时返回 0 → 视为「时间未知」，不清理。
+ *
+ * 解析走 toTs（位数判秒/毫秒），不用 Date.parse —— 后者对纯数字串直接返回 NaN，
+ * 更糟的是把 "0" 解析成 946656000000（2000-01-01），足以让一条时间未知的工单
+ * 被判「超期 25 年」而删掉。详见 _lib/timeParse.js 的注释。
  */
 export function rejectedAt(f) {
 	const cands = [
@@ -72,12 +77,51 @@ export function rejectedAt(f) {
 		f && f.update_at,
 		f && f.createTime
 	];
-	for (const c of cands) {
-		if (!c) continue;
-		const t = Date.parse(String(c));
-		if (Number.isFinite(t) && t > 0) return t;
+	for (let i = 0; i < cands.length; i++) {
+		const t = toTs(cands[i]);
+		if (t) return t;
 	}
 	return 0;
+}
+
+/**
+ * 纯函数：给定工单数组，算出该删哪些、该留哪些。不发请求、不读 KV、不看 env。
+ *
+ * 抽出来的唯一目的是可测 —— 这是唯一一处会**真删数据**的判定，
+ * tests/feedbackCleanup.pbt.mjs 对它做随机测试。放进异步流程里就只能靠肉眼看。
+ *
+ * @param {Array} list 工单数组
+ * @param {{days?:number, now?:number}} [opts]
+ * @returns {{removed:Array, kept:Array, cutoff:number}}
+ */
+export function planPurge(list, opts) {
+	const o = opts || {};
+	const days = Math.max(1, Number(o.days) || DEFAULT_DAYS);
+	const now = Number.isFinite(o.now) && o.now > 0 ? o.now : Date.now();
+	const cutoff = now - days * 86400000;
+
+	const removed = [];
+	const kept = [];
+	for (let i = 0; i < list.length; i++) {
+		const f = list[i];
+		if (isRejected(f)) {
+			const at = rejectedAt(f);
+			// at === 0 表示时间拿不到：宁可留着，也别误删刚拒绝的。
+			// 严格 `<` 也是保守选择：恰好落在 cutoff 那一刻的工单保留，多留一天无害。
+			if (at > 0 && at < cutoff) {
+				removed.push({
+					id: f && f.id != null ? f.id : null,
+					boxId: (f && f.boxId) || '',
+					type: (f && f.type) || '',
+					rejectedAt: new Date(at).toISOString(),
+					reviewer: (f && f.reviewInfo && f.reviewInfo.reviewer) || ''
+				});
+				continue;
+			}
+		}
+		kept.push(f);
+	}
+	return { removed, kept, cutoff };
 }
 
 /**
@@ -97,7 +141,6 @@ export async function purgeRejected(env, opts) {
 	const filePath = fb.storagePath || 'feedback.json';
 	const branch = fb.branch || 'master';
 	const days = Math.max(1, Number(o.days || fb.retentionDays || DEFAULT_DAYS) || DEFAULT_DAYS);
-	const cutoff = Date.now() - days * 86400000;
 
 	// 最多两轮：第一轮撞 sha 冲突就重读重算，第二轮仍失败就放弃
 	for (let attempt = 0; attempt < 2; attempt++) {
@@ -125,25 +168,8 @@ export async function purgeRejected(env, opts) {
 			return { ok: false, error: 'feedback.json 顶层不是数组，已放弃' };
 		}
 
-		const removed = [];
-		const kept = [];
-		for (const f of list) {
-			if (isRejected(f)) {
-				const at = rejectedAt(f);
-				// at === 0 表示时间拿不到：宁可留着，也别误删刚拒绝的
-				if (at > 0 && at < cutoff) {
-					removed.push({
-						id: f && f.id != null ? f.id : null,
-						boxId: (f && f.boxId) || '',
-						type: (f && f.type) || '',
-						rejectedAt: new Date(at).toISOString(),
-						reviewer: (f && f.reviewInfo && f.reviewInfo.reviewer) || ''
-					});
-					continue;
-				}
-			}
-			kept.push(f);
-		}
+		// 判定全在 planPurge 里（纯函数，有属性测试兜底）
+		const { removed, kept } = planPurge(list, { days });
 
 		if (!removed.length) {
 			return { ok: true, days, total: list.length, removed: [], kept: list.length, dryRun: !!o.dryRun };

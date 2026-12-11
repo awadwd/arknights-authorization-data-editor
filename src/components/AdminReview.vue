@@ -278,30 +278,10 @@
 
 <script>
 import axios from 'axios'
-
-// 时间字段可能有两种形态：毫秒时间戳（数字或数字字符串）、ISO 字符串。
-// 统一成一个可比数值，拿不到就返回 0 —— 排序时自然沉到最后，不会因为 NaN 让整个
-// sort 的比较函数变成不确定顺序。
-function toTs(v) {
-  if (v === null || v === undefined || v === '') return 0
-  if (typeof v === 'number') return v > 1e12 ? v : v * 1000
-  const str = String(v).trim()
-  if (/^\d{10,}$/.test(str)) {
-    const n = Number(str)
-    return n > 1e12 ? n : n * 1000
-  }
-  const t = Date.parse(str)
-  return isNaN(t) ? 0 : t
-}
-
-function reviewedAt(f) {
-  const ri = (f && f.reviewInfo) || {}
-  return ri.reviewTime || ri.updateTime || f.rejectTime || f.reviewTime || f.updateTime || 0
-}
-
-function pad2(n) {
-  return n < 10 ? '0' + n : '' + n
-}
+// 时间解析 / 相对时间 / 排序全部收敛到 utils/feedbackTime.js ——
+// 那边是纯函数，tests/feedbackTime.pbt.mjs 能对它做属性测试；
+// 写在本组件里既没法测，也容易和清理逻辑（_lib/feedbackCleanup.js）的阈值口径对不上。
+import { fmtFull, fmtRel, sortFeedbacks } from '../utils/feedbackTime.js'
 
 export default {
   name: 'AdminReview',
@@ -345,18 +325,10 @@ export default {
     },
     filteredFeedbacks() {
       const list = this.currentFilter === 'all'
-        ? this.feedbacks.slice()
+        ? this.feedbacks
         : this.feedbacks.filter(f => f.status === this.currentFilter)
-      const mode = this.sortMode
-      if (mode === 'oldest') {
-        list.sort((a, b) => toTs(a.createTime) - toTs(b.createTime))
-      } else if (mode === 'reviewed') {
-        // 最近审核在前；没审过的（没有 reviewTime）一律排后面
-        list.sort((a, b) => toTs(reviewedAt(b)) - toTs(reviewedAt(a)))
-      } else {
-        list.sort((a, b) => toTs(b.createTime) - toTs(a.createTime))
-      }
-      return list
+      // 排序在 utils/feedbackTime.js 里（纯函数，可被属性测试覆盖）
+      return sortFeedbacks(list, this.sortMode)
     }
   },
   mounted() {
@@ -440,32 +412,12 @@ export default {
 
     // 「12-09 11:32」；跨年才带年份，免得每行都一堆字
     fullTime(v) {
-      const t = toTs(v)
-      if (!t) return ''
-      const d = new Date(t)
-      return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
-        ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+      return fmtFull(v)
     },
 
     // 相对时间：新提交一眼能看出「几分钟前」，比一串绝对时间好扫
     relTime(v) {
-      const t = toTs(v)
-      if (!t) return ''
-      const diff = Date.now() - t
-      if (diff < 0) return this.fullTime(v)
-      const min = Math.floor(diff / 60000)
-      if (min < 1) return '刚刚'
-      if (min < 60) return min + ' 分钟前'
-      const hr = Math.floor(min / 60)
-      if (hr < 24) return hr + ' 小时前'
-      const day = Math.floor(hr / 24)
-      if (day < 8) return day + ' 天前'
-      const d = new Date(t)
-      const now = new Date()
-      if (d.getFullYear() === now.getFullYear()) {
-        return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
-      }
-      return this.fullTime(v)
+      return fmtRel(v)
     },
 
     // 立即清理：先 dryRun 拿清单，确认后再真删
