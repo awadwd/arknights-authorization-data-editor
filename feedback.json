@@ -241,5 +241,28 @@
         }
       ]
     }
+  },
+  {
+    "boxId": "54.0",
+    "type": "条码问题",
+    "modifyData": {},
+    "description": "条码未收录（扫码查不到）\n条码：6980136571411\n盒子：54.0",
+    "contact": "",
+    "privacyAgreed": true,
+    "references": [],
+    "images": [],
+    "userName": "Mon4tr",
+    "allowCredit": false,
+    "id": 1797140434379,
+    "createTime": "2026-12-13T05:40:34.379Z",
+    "status": "pending",
+    "client": {
+      "ipHash": "0cffcb80c10fe45d",
+      "ipMasked": "39.180.55.*",
+      "region": "CN Zhejiang Hangzhou",
+      "asn": 56041,
+      "ua": "Mozilla/5.0 (Linux; Android 17; 2510DRK44C Build/CP2A.260605.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/156.0.8078.79 Mobile Safari/537.36 XWEB/1560039 MMWE",
+      "at": "2026-12-13T05:40:34.093Z"
+    }
   }
 ]
