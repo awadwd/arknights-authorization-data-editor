@@ -40,7 +40,7 @@ export async function onRequestPost(context) {
     // 审核端看到 modifyData 为空会走人工处理，不会去改 Box_Id.json。
     // 这些类型允许没有盒号（扫码查不到条码时用户本来就不知道是哪一盒）
     const NON_DATA_TYPES = ['问题反馈', '功能建议', '使用问题', '功能异常',
-      '条码缺失', '条码错误', '条码问题', '其他'];
+      '条码缺失', '条码错误', '条码问题', '其他', '卡面样式'];
 
     // 验证必要字段
     if (!feedback || !String(feedback.type || '').trim()) {
