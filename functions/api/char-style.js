@@ -25,7 +25,7 @@ const UPSTREAMS = [
 ];
 
 const CACHE_TTL = 3600;
-const CACHE_KEY = 'char-style:v1';
+const CACHE_KEY = 'char-style:v2';
 
 // 上次成功的源排到第二（第一永远留给实时源）：国内 raw 经常连不上，
 // 不记住就会每次冷启动先白白失败一次。
