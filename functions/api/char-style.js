@@ -40,6 +40,17 @@ function ordered() {
 
 // 完整性校验：raw 偶发截断（boxData 那边实测拿到过半截 JSON），
 // 半截数据会让一半干员没有英文名 —— 宁可不给，也不要给错。
+// chars 行：[英文名, 阵营] 或 [英文名, 阵营, 干员主题色] / [英文名, 阵营, E1色, E2色]
+//   （第 3/4 位是后加的个人主题色，老客户端只读前两位，长度 2~4 都合法）
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+function validRow(row) {
+  if (!Array.isArray(row) || row.length < 2 || row.length > 4) return false;
+  if (typeof row[0] !== 'string' || typeof row[1] !== 'string') return false;
+  for (let i = 2; i < row.length; i++) {
+    if (typeof row[i] !== 'string' || !HEX_RE.test(row[i])) return false;
+  }
+  return true;
+}
 function valid(v) {
   if (!v || typeof v !== 'object') return false;
   if (!v.chars || typeof v.chars !== 'object') return false;
@@ -47,12 +58,11 @@ function valid(v) {
   const nc = Object.keys(v.chars).length;
   const nf = Object.keys(v.factions).length;
   if (nc < 100 || nf < 10) return false;
-  // 抽样：随便挑几条，必须都是 [英文名, 阵营] 的二元数组
+  // 抽样：随便挑几条，必须都是合法行
   let checked = 0;
   for (const k of Object.keys(v.chars)) {
-    const row = v.chars[k];
-    if (!Array.isArray(row) || row.length !== 2 || typeof row[0] !== 'string') return false;
-    if (++checked >= 20) break;
+    if (!validRow(v.chars[k])) return false;
+    if (++checked >= 40) break;
   }
   return true;
 }
