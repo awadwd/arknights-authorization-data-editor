@@ -294,7 +294,7 @@
     "privacyAgreed": true,
     "id": 1797223559979,
     "createTime": "2026-12-14T04:45:59.979Z",
-    "status": "pending",
+    "status": "rejected",
     "client": {
       "ipHash": "b3f58e5930a748d4",
       "ipMasked": "240e:b87:4db:8900:*",
@@ -302,6 +302,11 @@
       "asn": 4134,
       "ua": "Mozilla/5.0 (Linux; Android 16; 25053RT47C Build/BP2A.250605.031.A3; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/156.0.8078.81 Mobile Safari/537.36 XWEB/1560063 M",
       "at": "2026-12-14T04:45:59.753Z"
+    },
+    "reviewInfo": {
+      "reviewer": "admin",
+      "reviewTime": "2026-12-16T03:18:40.260Z",
+      "reason": "无有效信息l"
     }
   }
 ]
