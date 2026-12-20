@@ -308,31 +308,5 @@
       "reviewTime": "2026-12-16T03:18:40.260Z",
       "reason": "无有效信息l"
     }
-  },
-  {
-    "boxId": "13.0",
-    "type": "数据错误",
-    "modifyData": {
-      "replicate": "未复刻"
-    },
-    "description": "",
-    "contact": "",
-    "privacyAgreed": true,
-    "references": [],
-    "images": [],
-    "userName": "awa",
-    "allowCredit": true,
-    "id": 1797771646108,
-    "createTime": "2026-12-20T13:00:46.108Z",
-    "status": "pending",
-    "client": {
-      "ipHash": "db2edcb04c6eeabf",
-      "ipMasked": "18.177.82.*",
-      "region": "JP Tokyo Tokyo",
-      "asn": 16509,
-      "ua": "Mozilla/5.0 (Linux; Android 16; 25053RT47C Build/BP2A.250605.031.A3; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/156.0.8078.81 Mobile Safari/537.36 XWEB/1560073 M",
-      "at": "2026-12-20T13:00:45.337Z"
-    },
-    "ownerTokenHash": "09b24bc26508f308c225d5137581b4ec677dd931a608f8142ee341474fa23612"
   }
 ]
