@@ -4,6 +4,7 @@ import { pushAdmin, esc } from './_lib/pushplus.js';
 import { clientInfo, isBlocked } from './_lib/abuseGuard.js';
 import { verifyRequest } from './_lib/auth.js';
 import { maybePurgeRejected } from './_lib/feedbackCleanup.js';
+import { generateTrackToken, hashTrackToken } from './_lib/feedbackTrack.js';
 
 // 反馈存储仓库固定为部署仓库自身（即本 Pages 项目对应的 GitHub 仓库）
 const FEEDBACK_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor' };
@@ -161,6 +162,17 @@ export async function onRequestPost(context) {
     feedback.status = 'pending';
     // 只存掩码和哈希：够审核端看地区、够按来源封禁，但拿不到具体地址
     feedback.client = client || null;
+    // 提交者凭据：明文只返回给客户端本次响应，feedback.json（公开仓库）只存 SHA-256 哈希。
+    // 客户端后续查询进度 / 撤回工单必须同时带 id + 这个凭据。
+    let trackToken = '';
+    try {
+      trackToken = generateTrackToken();
+      feedback.ownerTokenHash = await hashTrackToken(trackToken);
+    } catch (e) {
+      trackToken = '';
+      delete feedback.ownerTokenHash;
+    }
+    delete feedback.trackToken;
     feedbackList.push(feedback);
 
     // 3. 写回 GitHub（UTF-8 编码后转 base64）
@@ -232,6 +244,7 @@ export async function onRequestPost(context) {
       success: true,
       message: '反馈提交成功',
       id: feedback.id,
+      trackToken: trackToken,
       notified: notified && notified.ok === true
     }), {
       headers: {
@@ -260,14 +273,29 @@ export async function onRequestGet(context) {
   try {
     const { env } = context;
 
+    // 全量工单（含联系方式 / 来源信息）只给后台审核使用：必须带 owner 令牌，
+    // 普通客户端 / 未授权请求一律拒绝，避免有人通过这个接口看到别人的反馈。
+    let auth = null;
+    try { auth = await verifyRequest(context.request); } catch (e) {}
+    if (!auth) {
+      return new Response(JSON.stringify({ success: false, error: '未登录' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' }
+      });
+    }
+    if (!auth.isOwner) {
+      return new Response(JSON.stringify({ success: false, error: 'forbidden: only owner' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' }
+      });
+    }
+
     // 审核后台打开列表时带 ?cleanup=1：先同步清一次再读，省得把已经被忽略的
     // 老工单反复传给前端。必须 owner 令牌，否则公开接口变成「谁都能写一次文件」。
     let cleanup = null;
     let url = null;
     try { url = new URL(context.request.url); } catch (e) {}
     if (url && url.searchParams.get('cleanup') === '1') {
-      let auth = null;
-      try { auth = await verifyRequest(context.request); } catch (e) {}
       if (auth && auth.isOwner) {
         try {
           const days = Number(url.searchParams.get('days')) || undefined;
@@ -321,12 +349,15 @@ export async function onRequestGet(context) {
 
       // 列表接口不需要 UA，去掉；地区与掩码保留（后台要靠它们决定封谁）
       const data = (Array.isArray(feedbackList) ? feedbackList : []).map((f) => {
-        if (f && f.client && typeof f.client === 'object') {
-          const c = Object.assign({}, f.client);
+        if (!f || typeof f !== 'object') return f;
+        const out = Object.assign({}, f);
+        delete out.ownerTokenHash;
+        if (out.client && typeof out.client === 'object') {
+          const c = Object.assign({}, out.client);
           delete c.ua;
-          return Object.assign({}, f, { client: c });
+          out.client = c;
         }
-        return f;
+        return out;
       });
 
       return new Response(JSON.stringify({

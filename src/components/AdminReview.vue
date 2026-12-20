@@ -564,33 +564,27 @@ export default {
       }
 
       try {
-        const response = await fetch('/api/feedback-update', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            feedbackId: this.currentFeedback.id,
-            status: 'rejected',
-            reason: this.rejectReason
-          })
+        const { data: result } = await axios.put('/api/feedback-update', {
+          feedbackId: this.currentFeedback.id,
+          status: 'rejected',
+          reason: this.rejectReason
         });
-        
-        if (response.ok) {
+        if (result && result.success) {
           this.currentFeedback.status = 'rejected';
           this.currentFeedback.reviewInfo = {
             reviewer: this.username,
             reviewTime: new Date().toISOString(),
             reason: this.rejectReason
           };
-          
           this.showRejectModal = false;
           alert('已拒绝此反馈');
         } else {
-          const result = await response.json();
-          alert('操作失败: ' + result.error);
+          alert('操作失败: ' + ((result && result.error) || '未知错误'));
         }
       } catch (e) {
         console.error('拒绝失败:', e);
-        alert('拒绝失败: ' + e.message);
+        const msg = (e && e.response && e.response.data && e.response.data.error) || (e && e.message) || '网络错误';
+        alert('拒绝失败: ' + msg);
       }
     }
   }

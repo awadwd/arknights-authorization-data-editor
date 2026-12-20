@@ -1,9 +1,25 @@
 // 更新反馈状态API
 // 用于更新单个反馈的状态（approve/reject）
+// 只允许仓库 owner 调用（审核后台通过 axios 拦截器带 Authorization）。
+
+import { verifyRequest } from './_lib/auth.js';
 
 export async function onRequestPut(context) {
   try {
     const { request, env } = context;
+    const auth = await verifyRequest(request);
+    if (!auth) {
+      return new Response(JSON.stringify({ success: false, error: 'not authenticated' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' }
+      });
+    }
+    if (!auth.isOwner) {
+      return new Response(JSON.stringify({ success: false, error: 'forbidden: only owner' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' }
+      });
+    }
     const { feedbackId, status, reason } = await request.json();
     
     if (!feedbackId || !status) {
