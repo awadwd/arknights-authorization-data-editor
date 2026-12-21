@@ -327,7 +327,7 @@
     "allowCredit": true,
     "id": 1797867754374,
     "createTime": "2026-12-21T15:42:34.374Z",
-    "status": "pending",
+    "status": "approved",
     "client": {
       "ipHash": "93a06e03a51ee989",
       "ipMasked": "240e:b87:4e0:1f00:*",
@@ -336,6 +336,26 @@
       "ua": "Mozilla/5.0 (Linux; Android 16; 25053RT47C Build/BP2A.250605.031.A3; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/156.0.8078.81 Mobile Safari/537.36 XWEB/1560073 M",
       "at": "2026-12-21T15:42:34.069Z"
     },
-    "ownerTokenHash": "9d4775c2c6902bfd93435bef45f75f3ff58081e0c60e107a151a39e1753324f8"
+    "ownerTokenHash": "9d4775c2c6902bfd93435bef45f75f3ff58081e0c60e107a151a39e1753324f8",
+    "reviewInfo": {
+      "reviewer": "awadwd",
+      "reviewTime": "2026-12-21T15:47:19.044Z",
+      "reason": "",
+      "prUrl": "https://github.com/awadwd/arknights-authorization-data/pull/38",
+      "diffs": [
+        {
+          "path": "barcodes",
+          "before": [],
+          "after": [
+            "6978899537553"
+          ]
+        },
+        {
+          "path": "barcode",
+          "before": null,
+          "after": "6978899537553"
+        }
+      ]
+    }
   }
 ]
