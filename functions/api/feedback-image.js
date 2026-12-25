@@ -6,14 +6,14 @@
 //   POST /api/feedback-image   multipart/form-data: file=@xxx.jpg
 //   -> { success: true, url, path }
 //
-// 存到反馈仓库的 feedback-images/ 目录，放在独立分支 feedback-images（不是 master），
+// 存到反馈仓库的 feedback-images/ 目录，放在独立分支 feedback-images（不是 main），
 // 避免每传一张图就触发一次 CF Pages 构建。仓库是 public，raw 直链可以直接看。
 
 import { clientInfo, isBlocked } from './_lib/abuseGuard.js';
 
 const REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor' };
-const BASE_BRANCH = 'master';
-// 图片单独一条分支：master 上每次 commit 都会触发 Pages 部署，传图不该带这个副作用
+const BASE_BRANCH = 'main';
+// 图片单独一条分支：main 上每次 commit 都会触发 Pages 部署，传图不该带这个副作用
 const IMAGE_BRANCH = 'feedback-images';
 const MAX_BYTES = 3 * 1024 * 1024;
 
@@ -62,7 +62,7 @@ function gh(token, path, init) {
   }, init || {}));
 }
 
-// 图片分支不存在就先从 master 拉一条；已存在（422）当成功
+// 图片分支不存在就先从 main 拉一条；已存在（422）当成功
 async function ensureBranch(token) {
   const ref = await gh(token, `git/ref/heads/${IMAGE_BRANCH}`);
   if (ref.ok) return true;
@@ -71,7 +71,7 @@ async function ensureBranch(token) {
     throw new Error('读取图片分支失败: ' + ref.status + ' ' + t.slice(0, 120));
   }
   const base = await gh(token, `git/ref/heads/${BASE_BRANCH}`);
-  if (!base.ok) throw new Error('读取 master 分支失败: ' + base.status);
+  if (!base.ok) throw new Error('读取 main 分支失败: ' + base.status);
   const sha = (await base.json()).object.sha;
   const created = await gh(token, 'git/refs', {
     method: 'POST',

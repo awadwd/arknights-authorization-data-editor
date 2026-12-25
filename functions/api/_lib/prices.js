@@ -8,7 +8,7 @@
 //   provider=manual   直接在配置里写死一个价格表（兜底，永远可用）
 //
 // 聚合：同一干员+精英化取中位数，用 MAD 剔除离谱报价；样本不足 minSamples 时不覆盖旧价。
-// 写回：只改 market_price 字段，走 PR，不直接推 master。
+// 写回：只改 market_price 字段，走 PR，不直接推 main。
 
 import { getAppConfig } from './appConfig.js';
 import { resolveTarget, readFile, commitAndOpenPR } from './repoWrite.js';

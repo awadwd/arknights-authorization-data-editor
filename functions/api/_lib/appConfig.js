@@ -27,10 +27,10 @@ export const DEFAULT_CONFIG = {
     commitMessageTemplate: 'edit: {filename} via 通行证工具编辑器',
   },
   feedback: {
-    storagePath: 'feedback.json',
-    branch: 'master',
+    // 工单存 KV（AUTH_STORE 的这个 key），不再写仓库里的 feedback.json
+    kvKey: 'feedback:list',
     // 已拒绝工单的保留天数：超过它就在下次提交/打开审核后台时被清掉。
-    // 之所以要有这条：feedback.json 是整文件读写，拒绝的工单没人再看，纯粹拖慢每次读写。
+    // 之所以要有这条：工单列表是整份 JSON 读写，拒绝的工单没人再看，纯粹拖慢每次读写。
     retentionDays: 30,
   },
   // 自动同步：定时从知晓云拉数据表 -> 重写 kc-data.js

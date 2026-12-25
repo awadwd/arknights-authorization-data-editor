@@ -308,7 +308,7 @@ export default {
       purging: false,
       retentionDays: 30,
       // 列表排序：newest（默认）/ oldest / reviewed。
-      // 以前直接按接口数组顺序渲染，feedback.json 是追加写的 → 等于「最旧在前」，
+      // 以前直接按接口数组顺序渲染，旧 feedback.json 是追加写的 → 等于「最旧在前」，
       // 新反馈永远沉在最后一页，处理起来很别扭。
       sortMode: 'newest'
     }

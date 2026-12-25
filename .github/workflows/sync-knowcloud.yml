@@ -70,7 +70,7 @@ jobs:
           echo "Pushed. CF Pages will rebuild automatically."
 
       # 显式触发 Pages 重建：有些项目的 Pages 并不监听 bot 的 push，
-      # 或者生产分支不是 master，这一步能把"已部署但没重建"的坑堵住。
+      # 或者生产分支不是 main，这一步能把"已部署但没重建"的坑堵住。
       - name: Trigger Pages deploy hook
         if: steps.diff.outputs.changed == 'true' && env.CF_DEPLOY_HOOK != ''
         run: |

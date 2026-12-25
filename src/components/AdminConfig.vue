@@ -101,18 +101,9 @@
         <!-- Feedback -->
         <div class="panel">
           <h3 class="panel-title">反馈存储</h3>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">存储文件路径</label>
-              <input class="form-input" v-model="config.feedback.storagePath" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">GitHub 分支</label>
-              <input class="form-input" v-model="config.feedback.branch" />
-            </div>
-          </div>
-          <div class="alert alert-info" style="margin-top:12px;">
-            <strong>GITHUB_TOKEN</strong> 用于读写反馈仓库，走环境变量配置（不在此编辑）。
+          <div class="alert alert-info">
+            反馈工单存于 KV（<code>AUTH_STORE</code> · <code>feedback:list</code>），不再写入仓库里的 feedback.json；
+            被拒绝的工单默认保留 {{ (config.feedback && config.feedback.retentionDays) || 30 }} 天后自动清理。
           </div>
         </div>
 
@@ -475,7 +466,7 @@ export default {
         editorFiles: Array.isArray(raw.editorFiles) ? raw.editorFiles.slice() : [],
         oauth: { gitcodeClientId: '', ...(raw.oauth || {}) },
         pr: { defaultBaseBranch: 'dev', ...(raw.pr || {}) },
-        feedback: { storagePath: 'feedback.json', branch: 'master', ...(raw.feedback || {}) },
+        feedback: { kvKey: 'feedback:list', retentionDays: 30, ...(raw.feedback || {}) },
         appVersion: {
           latest: '', minVersion: '', force: false, notes: [], releasedAt: '', apkUrl: '',
           ...(raw.appVersion || {}),

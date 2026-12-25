@@ -1,183 +1,81 @@
 # 部署指南 — GitHub + Cloudflare Pages
 
-## 第一步：推送到 GitHub
+线上地址：<https://arknightsauthorizationseriesdataeditor.pages.dev>
 
-### 1. 在 GitHub 创建新仓库
+## 架构
 
-1. 打开 https://github.com/new
-2. Repository name: `arknights-tool-editor`
-3. 选择 **Public**
-4. **不要**勾选 "Add a README file"
-5. 点击 **Create repository**
-
-### 2. 推送代码
-
-在本地执行：
-
-```powershell
-cd "D:\Users\huang\文档\HBuilderProjects\arknightstoolWorkspace"
-
-# 添加远程仓库（替换 YOUR_USERNAME 为你的 GitHub 用户名）
-git remote add origin https://github.com/YOUR_USERNAME/arknights-tool-editor.git
-
-# 推送
-git push -u origin master
+```
+浏览器
+  │  静态页面（Vue 3，vite build → dist/）
+  ▼
+Cloudflare Pages  ← GitHub 仓库 awadwd/arknights-authorization-data-editor（Production branch: main）
+  │  /api/* 由 Pages Functions（functions/api/**）处理
+  ├─ KV 绑定 AUTH_STORE（OAuth 会话、配置 config、反馈工单 feedback:list、封禁名单、市价任务等）
+  ├─ Cloudflare Worker（server/，name = arknights-api）每 30 分钟 cron 回调 /api/admin/sync 与 /api/prices
+  └─ GitHub API（读/写数据仓库 awadwd/arknights-authorization-data，写操作以 PR 提至 dev 分支）
 ```
 
----
+- 数据仓库：<https://github.com/awadwd/arknights-authorization-data>（`main` 正式版，`dev` 接收 PR）
+- 编辑器仓库：<https://github.com/awadwd/arknights-authorization-data-editor>
 
-## 第二步：创建生产环境 OAuth App
+## 一、Cloudflare Pages（前端 + API）
 
-1. 打开 https://github.com/settings/developers
-2. 点击 **"New OAuth App"**
-3. 填写：
-   - **Application name**: `Arknights Tool Editor (Production)`
-   - **Homepage URL**: `https://arknights-tool-editor.pages.dev`
-   - **Authorization callback URL**: `https://arknights-api.workers.dev/api/auth/callback`
-4. 创建后记下 **Client ID** 和 **Client Secret**
+1. Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**
+2. 选择仓库 `awadwd/arknights-authorization-data-editor`
+3. 构建设置：
+   - **Production branch**: `main`
+   - **Build command**: `npm run build`
+   - **Build output directory**: `dist`
+   - **NODE_VERSION**: `22`
+4. 在 Pages 项目 **Settings → Bindings** 添加 KV 命名空间绑定：
+   - Variable name: `AUTH_STORE`
+   - KV namespace: `0e723597d55345dea472308ba8b34f0b`（与 `server/wrangler.toml` 中同一个）
+5. 在 **Settings → Environment variables**（Production）配置：
 
----
+| 变量 | 作用 | 必需 |
+|---|---|---|
+| `GITHUB_TOKEN` | 服务端读写 GitHub（审核通过开 PR、同步数据、反馈相关等），`repo` 权限 PAT | 是 |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | GitHub OAuth 登录（Settings → Developer settings → OAuth Apps） | 登录需要 |
+| `GITCODE_CLIENT_SECRET` | GitCode OAuth 登录（可选） | 否 |
+| `PUSHPLUS_TOKEN` | 新反馈推微信（也可在后台配置里填 KV 版，环境变量优先） | 否 |
+| `SYNC_TOKEN` | Worker cron 调用 `/api/admin/sync` 的机器触发口令（`X-Sync-Token`） | 是（否则只剩手动 + 页面自愈） |
+| `SYNC_GITHUB_TOKEN` | 机器触发同步时推送仓库的 PAT；不填回落到 `GITHUB_TOKEN` | 建议 |
+| `PAGES_DEPLOY_HOOK` | Pages 的 Deploy Hook URL；数据同步合并后立刻触发重建 | 强烈建议 |
 
-## 第三步：部署后端到 Cloudflare Workers
+OAuth App 回调地址：`https://arknights-api.2726269007.workers.dev/api/auth/callback`（与 `server/wrangler.toml` 的 `GITHUB_REDIRECT_URI` 一致）。
 
-### 方案 A：Cloudflare Workers（推荐）
+> ⚠️ 若在 GitHub 上重命名了默认分支（例如 `master` → `main`），必须同步到 Pages → Settings → Builds & deployments 把 **Production branch** 改成新分支名，否则后续 push 不会触发生产部署（旧站点仍可访问，但不会更新）。
 
-1. 安装 Wrangler：
-```powershell
-npm install -g wrangler
-```
+## 二、Cloudflare Worker（定时任务）
 
-2. 登录 Cloudflare：
-```powershell
-wrangler login
-```
+`server/wrangler.toml` 定义 Worker `arknights-api`：绑定同一个 KV（`AUTH_STORE`），`crons = ["*/30 * * * *"]`，并带 `EDITOR_API_BASE` 指向线上 Pages 域名。
 
-3. 创建 Worker 项目（在 server 目录）：
-```powershell
+```bash
 cd server
-wrangler init arknights-api
-```
-
-4. 配置 `wrangler.toml`：
-```toml
-name = "arknights-api"
-main = "server.js"
-compatibility_date = "2024-01-01"
-
-[vars]
-GITHUB_CLIENT_ID = "你的生产ClientID"
-GITHUB_REDIRECT_URI = "https://arknights-api.workers.dev/api/auth/callback"
-
-[[secrets]]
-# 运行 wrangler secret put GITHUB_CLIENT_SECRET 设置
-```
-
-5. 设置密钥：
-```powershell
-wrangler secret put GITHUB_CLIENT_SECRET
-# 输入你的 Client Secret
-```
-
-6. 部署：
-```powershell
+npm install
+wrangler secret put SYNC_TOKEN     # 与 Pages 侧同名变量保持一致
 wrangler deploy
 ```
 
-### 方案 B：Railway / Render / Fly.io（更简单）
+Worker 只负责定时触发（同步知晓云数据、市价自动刷新），业务接口都在 Pages Functions。
 
-这些平台原生支持 Node.js，直接部署 server 目录即可。
+## 三、本地开发
 
-**Railway 示例**：
-1. 打开 https://railway.app
-2. New Project → Deploy from GitHub repo
-3. 选择 `arknights-tool-editor` 仓库
-4. Root Directory: `server`
-5. 添加环境变量：
-   - `GITHUB_CLIENT_ID`
-   - `GITHUB_CLIENT_SECRET`
-   - `GITHUB_REDIRECT_URI`
-
----
-
-## 第四步：部署前端到 Cloudflare Pages
-
-1. 打开 https://dash.cloudflare.com
-2. 左侧菜单 → **Workers & Pages** → **Create application**
-3. 选择 **Pages** → **Connect to Git**
-4. 选择你的 GitHub 仓库 `arknights-tool-editor`
-5. 配置构建：
-   - **Production branch**: `master`
-   - **Build command**: `npm run build`
-   - **Build output directory**: `dist`
-6. 添加环境变量：
-   - `VITE_API_BASE_URL` = `https://arknights-api.workers.dev`（或你的后端地址）
-   - `NODE_VERSION` = `22`
-7. 点击 **Save and Deploy**
-
----
-
-## 第五步：更新 OAuth App 回调地址
-
-部署完成后，如果你的域名不是 `arknights-tool-editor.pages.dev`：
-
-1. 回到 GitHub OAuth App 设置
-2. 更新 **Homepage URL** 和 **Authorization callback URL**
-
----
-
-## 最终架构
-
-```
-用户浏览器
-    ↓
-Cloudflare Pages (前端静态)
-https://arknights-tool-editor.pages.dev
-    ↓ API 调用
-Cloudflare Workers (后端)
-https://arknights-api.workers.dev
-    ↓
-GitHub API (OAuth + 仓库操作)
+```bash
+npm install
+npm run dev        # 前端 http://localhost:5173
 ```
 
----
+- 只调前端页面：`npm run dev` 足够。
+- 需要 `/api/*` 本地联调：先 `npm run build`，再 `npx wrangler pages dev dist`（需已 `wrangler login` 并绑定 KV / 环境变量）。
+- `npm start` / `server/server.js` 是早期本地 Node 后端，线上不使用；新功能请直接改 `functions/api/`。
 
-## 本地开发
+## 四、反馈与运行期数据
 
-创建 `.env` 文件：
-```
-VITE_API_BASE_URL=http://localhost:3000
-```
-
-启动：
-```powershell
-# 后端
-cd server
-node server.js
-
-# 前端
-npm run dev
-```
-
----
-
-## 注意事项
-
-1. **Client Secret 绝对不能暴露在前端代码中**
-2. **OAuth callback URL 必须和后端地址匹配**
-3. **Cloudflare Workers 免费版有 10万请求/天限制**
-4. **Git clone 操作可能需要优化**（Workers 有 CPU 时间限制）
-
----
-
-## 快速部署（推荐）
-
-如果觉得 Cloudflare Workers 配置复杂，可以用 **Railway**：
-
-1. 后端：https://railway.app → 部署 server 目录
-2. 前端：Cloudflare Pages → 部署根目录
-3. 设置 `VITE_API_BASE_URL` 指向 Railway 后端
-
-Railway 免费版：500小时/月，足够个人使用。
+- 反馈工单存在 KV（`AUTH_STORE` 的 `feedback:list`），**不再提交到仓库**。`functions/api/_lib/feedbackStore.js` 在首次读取时会从历史 `feedback.json`（固定提交）自动迁入 KV。
+- 反馈图片仍是二进制附件：存到本仓库独立分支 `feedback-images`，不触发 `main` 的 Pages 构建。
+- 已拒绝工单默认保留 30 天后自动清理；后台「审核」页可按需手动清理 / 预览。
+- 旧的 `feedback.json` 已从主分支删除；历史记录仍可在 git 历史中回溯。
 
 ---
 
@@ -185,7 +83,7 @@ Railway 免费版：500小时/月，足够个人使用。
 
 ### 1. 新反馈工单推微信（PushPlus）
 
-`POST /api/feedback` 把工单写进 `feedback.json` 之后，会**顺手推一条微信**给管理员：
+`POST /api/feedback` 把工单写进 KV（`feedback:list`）之后，会**顺手推一条微信**给管理员：
 
 - 内容：类型 / 盒号 / 提交人 / 时间 / 改动列表 / 说明 + 审核后台链接
 - 去重：同一条工单 15 分钟内只推一次（客户端重试不会刷屏）
@@ -226,7 +124,7 @@ token 有两种配法，**环境变量优先**：
   "asn": 4134, "ua": "Mozilla/5.0 …", "at": "2026-12-02T10:40:00.000Z" }
 ```
 
-- **不存明文 IP**：`feedback.json` 在公开仓库里，只留掩码和加盐哈希
+- **不存明文 IP**：工单里只留掩码和加盐哈希
   （`ipHash = SHA-256(盐 + IP)` 的前 8 字节），能比对、不能反查。
 - 提交前会查 KV `blockedIps`，命中直接返回 **403**，工单不会落库。
 - 后台「审核」卡片里多了一行「来源」，带地区 + 掩码，右侧是「封禁来源 / 解封」按钮。
@@ -250,10 +148,11 @@ token 有两种配法，**环境变量优先**：
 | --- | --- | --- |
 | POST | `/api/feedback-image` | `multipart/form-data`，字段名 `file`，返回 `{ success, url, path }` |
 
-- 存到本仓库的 `feedback-images/YYYYMM/`，**独立分支 `feedback-images`**（首次上传时自动从 master 拉）。
+- 存到本仓库的 `feedback-images/YYYYMM/`，**独立分支 `feedback-images`**（首次上传时自动从 `main` 拉）。
   放独立分支是为了避免每传一张图就触发一次 CF Pages 的生产构建；raw 直链仍是公开可读的。
 - 只认文件头（JPG / PNG / WEBP / GIF），单张上限 3MB，超了直接 413。
 - 和文本反馈共用 KV `blockedIps` 封禁名单：被拉黑的来源传图也会 403。
 - 客户端把拿到的 URL 放进 `feedback.images`，审核卡片显示缩略图，点开可看原图。
 
 > 图片是公开的（仓库 public）。提醒用户别把无关的个人信息拍进去。
+> 文本工单已迁至 KV；图片为二进制附件仍放独立分支，避免每次上传触发 main 的 Pages 构建。

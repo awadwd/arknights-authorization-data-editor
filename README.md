@@ -1,156 +1,129 @@
-Arknights Tool Editor
+# Arknights Tool Editor
 
-一款基于网页的协作编辑器，用于开发、编辑明日方舟授权系列项目的 JSON 配置文件功能特性
+明日方舟通行证（授权系列）数据仓库的网页端协作编辑器：登录 GitHub 后直接编辑 JSON 并创建 Pull Request，另含数据表、市价与反馈审核后台。
 
-✅ **网页端 JSON 编辑器** - 可直接在浏览器内编辑 Box_id.json、Version.json、searchWord.json
+- ✅ **网页端 JSON 编辑**：直接编辑 `Box_Id.json`、`Version.json`、`searchWord.json` 等数据文件
+- ✅ **GitHub 对接**：GitHub 账号鉴权（也支持 GitCode），编辑器内直接创建 Pull Request
+- ✅ **分支约定**：对**数据仓库**的修改一律提 PR 到 `dev` 分支，`main` 为正式版，禁止直接向 `main` 提 PR
+- ✅ **JSON 实时校验**：保存前实时检测 JSON 语法
+- ✅ **手动 Git 指令**：无法使用网页端时，可一键复制全套 Git 操作命令
+- ✅ **后台功能**：数据表编辑、市价抓取、反馈审核（通过后自动改写数据并开 PR）
 
-✅ **GitHub 对接** - 使用 GitHub 账号鉴权，编辑器内直接创建 Pull Request
+## 前置要求
 
-✅ **分支保护机制** - 禁止向 main 分支提交 PR，此类 PR 会被直接驳回
+1. **Node.js**（建议 18+，CI/部署使用 22）
+2. **Git**（本地开发或手动 Git 流程需要）
+3. **GitHub 账号 + 个人访问令牌（PAT）**，权限范围 `repo`（或直接用线上站点的登录按钮）
 
-✅ **手动 Git 指令** - 无法运行网页端程序时，可一键复制全套 Git 操作命令
-
-✅ **JSON 实时校验** - 实时检测 JSON 语法格式是否合法环境前置要求
-
-1. **系统必须安装 Git**
-  
-  * 下载地址：[https://git-scm.com/downloads](https://link.wtturl.cn/?target=https%3A%2F%2Fgit-scm.com%2Fdownloads&scene=im&aid=497858&lang=zh "autolink")
-  * 校验安装：在终端执行 `git --version`
-2. **GitHub 账号 + 个人访问令牌 (PAT)**
-  
-  * 创建令牌页面：[https://github.com/settings/tokens](https://link.wtturl.cn/?target=https%3A%2F%2Fgithub.com%2Fsettings%2Ftokens&scene=im&aid=497858&lang=zh "autolink")
-  * 所需权限范围：`repo`（完整仓库读写权限）
-3. **Node.js（v14 及以上版本）**
-  
-  * 下载地址：[https://nodejs.org/](https://link.wtturl.cn/?target=https%3A%2F%2Fnodejs.org%2F&scene=im&aid=497858&lang=zh "autolink")
-
-安装与部署步骤
+## 本地运行
 
 ### 第一步：克隆仓库
 
-bash
+```bash
+git clone https://github.com/awadwd/arknights-authorization-data-editor.git
+cd arknights-authorization-data-editor
+```
 
-运行 # 克隆GitHub镜像仓库 git clone https://github.com/awadwd/arknights-authorization-data.git cd arknights-authorization-data/arknightstoolWorkspace
+### 第二步：安装依赖
 
-### 第二步：安装依赖包
+```bash
+npm install
+```
 
-bash
+### 第三步：启动前端开发服务
 
-运行 # 安装前端依赖 npm install # 安装后端服务依赖 cd server npm install cd ..
+```bash
+npm run dev
+```
 
-### 第三步：配置环境变量
+浏览器访问 http://localhost:5173 。
 
-bash
+> 线上部署与后端（Cloudflare Pages Functions / Worker / KV）配置见 [DEPLOY.md](DEPLOY.md)。
+> `npm run dev` 只启动前端；涉及 `/api/*` 的完整功能请使用线上环境或 `npx wrangler pages dev dist`。
 
-运行 # 复制环境变量示例文件 cp server/.env.example server/.env # 编辑 server/.env 文件，填入你的GitHub账号信息 # GITHUB_USERNAME=你的GitHub用户名 # GITHUB_TOKEN=你的个人访问令牌
-
-### 第四步：启动程序
-
-bash
-
-运行 # 终端1：启动后端服务 cd server node server.js # 开发热更新模式（自动重启）： # npm run dev # 终端2：启动前端开发服务 npm run dev
-
-### 第五步：打开编辑器页面
-
-浏览器访问以下地址即可使用：
-
-plaintext http://localhost:5173使用教程
+## 使用教程
 
 ### 1. 账号鉴权
 
-* 输入你的 GitHub 用户名与个人访问令牌
-* 账号凭证仅本地存储，不会上传至任何服务端
-* 点击「鉴权验证」校验账号有效性
+- 点击登录走 GitHub OAuth（或输入 GitHub 用户名与 PAT）
+- 账号凭证仅保存在本地，不会上传到其它服务端
+- 本地 PAT 模式可点击「鉴权验证」校验账号有效性
 
-### 2. 仓库初始化
+### 2. 编辑数据
 
-* 点击「克隆 / 更新仓库」，将代码仓库拉取至本地
-* 仓库文件存放路径：`server/data/repo/`
+- 切换标签页分别编辑 `Box_Id.json`、`Version.json`、`searchWord.json`
+- 在编辑器内直接修改 JSON 内容，实时校验语法
 
-### 3. 文件编辑
+### 3. 保存修改并提交 PR
 
-* 切换标签页分别编辑 `Box_id.json`、`Version.json`、`searchWord.json`
-* 在编辑器内直接修改 JSON 内容
-* 实时语法校验提示 JSON 是否格式正确
-
-### 4. 保存修改并提交 PR
-
-* 填写提交说明，清晰描述本次修改内容
-  
-* 点击「保存并创建 PR」
-  
-* 编辑器将自动执行以下流程：
-  
-  1. 创建全新分支（永远不会直接提交至 main 分支）
+- 填写提交说明，清晰描述本次修改内容
+- 点击「保存并创建 PR」，编辑器会自动执行：
+  1. 在**数据仓库** `awadwd/arknights-authorization-data` 创建全新分支
   2. 将修改写入对应配置文件
-  3. 提交代码并推送至远程仓库
-  4. 向 **dev 分支** 发起 Pull Request（禁止提交至 main）
+  3. 提交并推送至远程仓库
+  4. 向**数据仓库的 `dev` 分支**发起 Pull Request
 
-### 5. 手动 Git 操作指令
+### 4. 手动 Git 操作指令
 
-若无法运行网页端程序，点击「获取手动 Git 命令」，复制终端可直接执行的全套 Git 操作指令。重要规范
+若无法运行网页端程序，点击「获取手动 Git 命令」，复制终端可直接执行的全套 Git 操作指令。
 
-🚫 **严禁向 main 分支提交 PR** - 此类 PR 会被直接驳回
+## 重要规范（请区分两个仓库）
 
-✅ **所有 Pull Request 必须提交至 dev 分支**
+| 仓库 | 分支规范 |
+|------|----------|
+| 数据仓库 `awadwd/arknights-authorization-data` | `main` 为正式版；所有修改先提 PR 到 `dev` 分支，**禁止直接向 `main` 提 PR** |
+| 本仓库 `awadwd/arknights-authorization-data-editor`（编辑器本身） | 基于 `main` 新建分支开发，向 `main` 提 PR |
 
-✅ **保存前务必校验 JSON 格式** - 非法 JSON 会引发程序报错
+- 保存前务必校验 JSON 格式，非法 JSON 会引发客户端报错
+- 提交说明需清晰易懂，说明改了什么、依据是什么
 
-✅ **提交说明需清晰易懂**，方便审核人员快速理解修改内容项目目录结构
+## 项目目录结构
 
-plaintext arknightstoolWorkspace/ ├── server/ # Node.js后端服务 │ ├── server.js # 服务主程序 │ ├── package.json # 后端依赖配置 │ ├── .env.example # 环境变量模板文件 │ └── data/ # 本地数据存储（仓库、配置） │ ├── config.json # 本地程序配置 │ └── repo/ # 本地克隆的代码仓库 ├── src/ # Vue.js前端项目 │ ├── App.vue # 主页面组件 │ ├── main.js # Vue程序入口 │ └── index.css # 全局样式文件 ├── public/ # 静态资源文件夹 ├── index.html # HTML入口页面 ├── package.json # 前端依赖配置 ├── vite.config.js # Vite打包配置 └── README.md # 本说明文档后端接口列表
+```
+.
+├── functions/api/          Cloudflare Pages Functions（/api/*）
+│   ├── _lib/               公共库（KV 配置、GitHub 读写、反馈存储、市价、同步等）
+│   ├── admin/              后台接口（配置、数据表、同步、清理）
+│   ├── auth/               GitHub / GitCode OAuth
+│   ├── box-data/           客户端数据接口
+│   ├── feedback*.js        反馈提交 / 查询 / 撤回 / 图片上传
+│   └── review/             审核通过 → 改写数据并开 PR
+├── src/                    Vue 3 前端（编辑器 / 数据表 / 市价 / 审核后台）
+├── public/                 静态资源、千岛采集脚本
+├── scripts/                知晓云数据同步脚本
+├── server/                 Cloudflare Worker（定时同步 / 市价刷新）与旧版本地后端
+├── tests/                  属性测试
+├── wrangler.toml           Pages 项目配置
+└── server/wrangler.toml    Worker + KV(AUTH_STORE) + cron 配置
+```
 
-后端服务提供以下 API 接口：
+## 反馈工单存储
 
-* `POST /api/auth/validate` - 校验 GitHub 账号令牌有效性
-* `GET /api/auth/status` - 查询当前鉴权状态
-* `POST /api/repo/clone` - 克隆 / 更新本地仓库
-* `GET /api/files/:filename` - 读取指定 JSON 文件内容
-* `POST /api/files/save` - 保存文件并自动创建 PR
-* `GET /api/manual-commands` - 获取手动 Git 操作指令
-* `POST /api/repo/protect-main` - 锁定 main 分支（管理员权限）
+反馈工单（含联系方式、来源记录）保存在 Cloudflare KV（`AUTH_STORE` 的 `feedback:list`），**不再写入仓库里的 `feedback.json`**。
+历史工单会在首次读取时自动从旧文件迁入 KV；被拒绝的工单默认保留 30 天后自动清理。
 
-常见问题排查
+## 常见问题排查
 
 ### 账号鉴权失败
-
-* 确认令牌已勾选 `repo` 权限范围
-* 核对 GitHub 用户名输入无误
-* 检查令牌是否过期失效
-
-### 仓库克隆失败
-
-* 检查本地网络连通性
-* 确认你拥有该仓库访问权限
-* 确认 Git 已正确安装并配置环境变量
+- 确认令牌已勾选 `repo` 权限范围，且未过期
+- 核对 GitHub 用户名输入无误
 
 ### JSON 格式校验报错
-
-* 使用在线 JSON 校验工具检查语法
-* 常见错误：缺少逗号、括号未闭合、末尾多余逗号
+- 使用在线 JSON 校验工具检查语法
+- 常见错误：缺少逗号、括号未闭合、末尾多余逗号
 
 ### 创建 PR 失败
+- 确认目标是数据仓库的 `dev` 分支（不是 `main`）
+- 保证新建分支名称不重复，且账号拥有仓库推送权限
 
-* 确认未尝试向 main 分支推送代码
-* 保证新建分支名称不重复
-* 确认你的账号拥有仓库推送权限
+## 开源协议
 
-项目贡献规范
+本项目采用 MIT 开源协议，详情参阅 LICENSE 文件。
 
-1. 基于 `dev` 分支新建开发分支（禁止从 main 分支创建）
-2. 完成代码修改
-3. 完整自测修改内容
-4. 向 `dev` 分支提交 Pull Request
-5. 等待管理员审核通过后合并
+## 问题反馈渠道
 
-开源协议
-
-本项目采用 MIT 开源协议，详情参阅 LICENSE 文件。问题反馈渠道
-
-遇到程序 bug 或疑问可通过以下渠道反馈：
-
-* GitHub 议题：[https://github.com/awadwd/arknights-authorization-data/issues](https://link.wtturl.cn/?target=https%3A%2F%2Fgithub.com%2Fawadwd%2Farknights-authorization-data%2Fissues&scene=im&aid=497858&lang=zh "autolink")
-* GitCode 镜像议题：[https://gitcode.com/huangjinzhou1/ArknightsAuthorization_Series/issues](https://link.wtturl.cn/?target=https%3A%2F%2Fgitcode.com%2Fhuangjinzhou1%2FArknightsAuthorization_Series%2Fissues&scene=im&aid=497858&lang=zh "autolink")
+遇到程序 bug 或疑问请提 GitHub Issue：
+https://github.com/awadwd/arknights-authorization-data-editor/issues
 
 ---
 
@@ -382,7 +355,7 @@ JSON 塞进剪贴板）。
 审核页点「通过」不再是只改状态：
 
 1. 先 `dryRun` 叫后端把 `feedback.modifyData` 打进 `Box_Id.json`，返回逐字段 diff（`旧值 → 新值`）；
-2. 弹窗确认；确认后建分支 `review/<id>`、改文件、开 PR，并把 `prUrl` 写回 `feedback.json` 的 `reviewInfo`；
+2. 弹窗确认；确认后建分支 `review/<id>`、改文件、开 PR，并把 `prUrl` 写回反馈存储（KV）的 `reviewInfo`；
 3. PR 合并权限仍然在仓库管理员手里（不自动 merge）。
 
 `modifyData` 的 key 支持盒级字段（`type` / `replicate` / `retail_price`）也支持干员级嵌套路径

@@ -1,13 +1,11 @@
-// 反馈 API - 接收用户反馈并保存到 GitHub（反馈仓库 = 部署仓库自身）
+// 反馈 API - 接收用户反馈并保存到 KV（AUTH_STORE 的 feedback:list）
 import { getAppConfig } from './_lib/appConfig.js';
 import { pushAdmin, esc } from './_lib/pushplus.js';
 import { clientInfo, isBlocked } from './_lib/abuseGuard.js';
 import { verifyRequest } from './_lib/auth.js';
 import { maybePurgeRejected } from './_lib/feedbackCleanup.js';
 import { generateTrackToken, hashTrackToken } from './_lib/feedbackTrack.js';
-
-// 反馈存储仓库固定为部署仓库自身（即本 Pages 项目对应的 GitHub 仓库）
-const FEEDBACK_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor' };
+import { readFeedbackStore, writeFeedbackStore } from './_lib/feedbackStore.js';
 
 export async function onRequestPost(context) {
   try {
@@ -73,13 +71,16 @@ export async function onRequestPost(context) {
       feedback.boxId = '通用';
     }
 
-    // 从环境变量获取 GitHub Token（secret，不入 KV）
-    const githubToken = env.GITHUB_TOKEN;
-    if (!githubToken) {
+    // 读取现有工单（KV；首读自动从历史 feedback.json 迁移）
+    let store;
+    try {
+      store = await readFeedbackStore(env);
+    } catch (error) {
+      console.error('读取反馈数据失败:', error);
       return new Response(JSON.stringify({
         success: false,
-        error: '服务器配置错误：缺少 GitHub Token',
-        debug: { hint: '请在 Cloudflare Pages Settings 中配置环境变量 GITHUB_TOKEN' }
+        error: '读取反馈数据失败',
+        debug: { message: error.message }
       }), {
         status: 500,
         headers: {
@@ -88,73 +89,7 @@ export async function onRequestPost(context) {
         }
       });
     }
-
-    // 清理 Token（移除可能的换行符、空格）
-    const cleanToken = githubToken.trim();
-    if (cleanToken !== githubToken) {
-      console.warn('GitHub Token 包含首尾空格，已自动清理');
-    }
-
-    const cfg = await getAppConfig(env);
-    const fb = (cfg && cfg.feedback) || {};
-    const filePath = fb.storagePath || 'feedback.json';
-    const branch = fb.branch || 'master';
-
-    // 1. 读取现有的 feedback.json
-    let feedbackList = [];
-    let fileSha = null;
-
-    try {
-      const getResponse = await fetch(
-        `https://api.github.com/repos/${FEEDBACK_REPO.owner}/${FEEDBACK_REPO.repo}/contents/${filePath}`,
-        {
-          headers: {
-            'Authorization': 'token ' + cleanToken,
-            'Accept': 'application/vnd.github.v3+json',
-            'User-Agent': 'Cloudflare-Worker'
-          }
-        }
-      );
-
-      if (getResponse.ok) {
-        const fileData = await getResponse.json();
-        fileSha = fileData.sha;
-        // 解码 base64 内容（处理 UTF-8）
-        const binaryString = atob(fileData.content);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-        const content = new TextDecoder('utf-8').decode(bytes);
-        feedbackList = JSON.parse(content);
-      } else if (getResponse.status === 404) {
-        // 文件不存在，创建新数据
-        feedbackList = [];
-      } else {
-        const responseText = await getResponse.text();
-        let errorDetail = responseText;
-        try {
-          const errorData = JSON.parse(responseText);
-          errorDetail = errorData.message || errorData.error || responseText;
-        } catch (e) {}
-        throw new Error(`GitHub API 错误 ${getResponse.status}: ${errorDetail}`);
-      }
-    } catch (error) {
-      console.error('读取 feedback.json 失败:', error);
-      if (error.message.includes('404') === false && error.message.includes('Not Found') === false) {
-        return new Response(JSON.stringify({
-          success: false,
-          error: '读取反馈数据失败',
-          debug: { message: error.message }
-        }), {
-          status: 500,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Access-Control-Allow-Origin': '*'
-          }
-        });
-      }
-    }
+    const feedbackList = store.list;
 
     // 2. 添加新反馈
     feedback.id = Date.now();
@@ -175,45 +110,8 @@ export async function onRequestPost(context) {
     delete feedback.trackToken;
     feedbackList.push(feedback);
 
-    // 3. 写回 GitHub（UTF-8 编码后转 base64）
-    const encoder = new TextEncoder();
-    const data = encoder.encode(JSON.stringify(feedbackList, null, 2));
-    let binary = '';
-    for (let i = 0; i < data.length; i++) {
-      binary += String.fromCharCode(data[i]);
-    }
-    const content = btoa(binary);
-
-    const updateData = {
-      message: `新增反馈: ${feedback.boxId} - ${feedback.type}`,
-      content: content,
-      branch: branch
-    };
-    if (fileSha) updateData.sha = fileSha;
-
-    const updateResponse = await fetch(
-      `https://api.github.com/repos/${FEEDBACK_REPO.owner}/${FEEDBACK_REPO.repo}/contents/${filePath}`,
-      {
-        method: 'PUT',
-        headers: {
-          'Authorization': 'token ' + cleanToken,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json; charset=utf-8',
-          'User-Agent': 'Cloudflare-Worker'
-        },
-        body: JSON.stringify(updateData)
-      }
-    );
-
-    if (!updateResponse.ok) {
-      const responseText = await updateResponse.text();
-      let errorDetail = responseText;
-      try {
-        const errorData = JSON.parse(responseText);
-        errorDetail = errorData.message || errorData.error || responseText;
-      } catch (e) {}
-      throw new Error(`GitHub API 更新失败 ${updateResponse.status}: ${errorDetail}`);
-    }
+    // 3. 写回 KV
+    await writeFeedbackStore(store, feedbackList, `新增反馈: ${feedback.boxId} - ${feedback.type}`);
 
     // 落库成功 → 立刻推一条给管理员。推送失败不影响用户侧的「提交成功」。
     let notified = { ok: false, skipped: 'disabled' };
@@ -232,9 +130,8 @@ export async function onRequestPost(context) {
       console.error('推送新反馈失败:', e && e.message);
     }
 
-    // 顺手清一次「已拒绝 + 超过保留期」的老工单。feedback.json 是整文件读写，
-    // 堆得越大，每次提交和每次打开审核后台都越慢。放 waitUntil 里异步跑，
-    // 不拖慢这次响应；内部有 12 小时节流 + sha 冲突重试，失败不影响提交结果。
+    // 顺手清一次「已拒绝 + 超过保留期」的老工单，防止列表越堆越大。
+    // 放 waitUntil 里异步跑，不拖慢这次响应；内部有 12 小时节流，失败不影响提交结果。
     try {
       const purge = maybePurgeRejected(env).catch(() => {});
       if (typeof context.waitUntil === 'function') context.waitUntil(purge);
@@ -307,89 +204,36 @@ export async function onRequestGet(context) {
       }
     }
 
-    const githubToken = env.GITHUB_TOKEN;
-    if (!githubToken) {
-      return new Response(JSON.stringify({
-        success: false,
-        error: '服务器配置错误：缺少 GitHub Token'
-      }), {
-        status: 500,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Access-Control-Allow-Origin': '*'
-        }
-      });
+    let store;
+    try {
+      store = await readFeedbackStore(env);
+    } catch (error) {
+      throw new Error('读取反馈数据失败: ' + (error && error.message));
     }
 
-    const cleanToken = githubToken.trim();
-    const cfg = await getAppConfig(env);
-    const fb = (cfg && cfg.feedback) || {};
-    const filePath = fb.storagePath || 'feedback.json';
-
-    const getResponse = await fetch(
-      `https://api.github.com/repos/${FEEDBACK_REPO.owner}/${FEEDBACK_REPO.repo}/contents/${filePath}`,
-      {
-        headers: {
-          'Authorization': 'token ' + cleanToken,
-          'Accept': 'application/vnd.github.v3+json',
-          'User-Agent': 'Cloudflare-Worker'
-        }
+    // 列表接口不需要 UA，去掉；地区与掩码保留（后台要靠它们决定封谁）
+    const data = (Array.isArray(store.list) ? store.list : []).map((f) => {
+      if (!f || typeof f !== 'object') return f;
+      const out = Object.assign({}, f);
+      delete out.ownerTokenHash;
+      if (out.client && typeof out.client === 'object') {
+        const c = Object.assign({}, out.client);
+        delete c.ua;
+        out.client = c;
       }
-    );
+      return out;
+    });
 
-    if (getResponse.ok) {
-      const fileData = await getResponse.json();
-      const binaryString = atob(fileData.content);
-      const bytes = new Uint8Array(binaryString.length);
-      for (let i = 0; i < binaryString.length; i++) {
-        bytes[i] = binaryString.charCodeAt(i);
+    return new Response(JSON.stringify({
+      success: true,
+      data: data,
+      cleanup: cleanup
+    }), {
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*'
       }
-      const content = new TextDecoder('utf-8').decode(bytes);
-      const feedbackList = JSON.parse(content);
-
-      // 列表接口不需要 UA，去掉；地区与掩码保留（后台要靠它们决定封谁）
-      const data = (Array.isArray(feedbackList) ? feedbackList : []).map((f) => {
-        if (!f || typeof f !== 'object') return f;
-        const out = Object.assign({}, f);
-        delete out.ownerTokenHash;
-        if (out.client && typeof out.client === 'object') {
-          const c = Object.assign({}, out.client);
-          delete c.ua;
-          out.client = c;
-        }
-        return out;
-      });
-
-      return new Response(JSON.stringify({
-        success: true,
-        data: data,
-        cleanup: cleanup
-      }), {
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Access-Control-Allow-Origin': '*'
-        }
-      });
-    } else if (getResponse.status === 404) {
-      return new Response(JSON.stringify({
-        success: true,
-        data: [],
-        cleanup: cleanup
-      }), {
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Access-Control-Allow-Origin': '*'
-        }
-      });
-    } else {
-      const responseText = await getResponse.text();
-      let errorDetail = responseText;
-      try {
-        const errorData = JSON.parse(responseText);
-        errorDetail = errorData.message || errorData.error || responseText;
-      } catch (e) {}
-      throw new Error(`GitHub API 错误 ${getResponse.status}: ${errorDetail}`);
-    }
+    });
 
   } catch (error) {
     console.error('读取反馈列表失败:', error);

@@ -1,59 +1,28 @@
-// 反馈工单自动清理：把「已拒绝且超过保留期」的记录从 feedback.json 里摘掉。
+// 反馈工单自动清理：把「已拒绝且超过保留期」的记录从反馈存储（KV）里摘掉。
 //
 // 为什么需要
 // ------------------------------------------------------------------
-// feedback.json 是**整文件读写**：每次提交反馈、每次打开审核后台，都要把全量 JSON
-// 拉一遍，改状态时还要整份写回去。被拒绝的工单没有任何再读价值，却永久留在文件里
-// 把读写体积越拖越大（每条还挂着 client 掩码、图片链接、长说明）。清掉它们是纯收益。
+// 工单列表在 KV 里是**整份 JSON 读写**：被拒绝的工单没有任何再读价值，却永久留在
+// 列表里把读写体积越拖越大（每条还挂着 client 掩码、图片链接、长说明）。清掉它们是纯收益。
 //
 // 触发点（三处，全部幂等）
 //   1) POST /api/feedback 提交成功后走 context.waitUntil 异步跑一次（不拖慢提交）
 //   2) GET  /api/feedback?cleanup=1 且带 owner 令牌 → 同步清理，把结果带回响应
 //   3) POST /api/admin/cleanup-feedback → 手动触发 / dryRun 预览
 //
-// 节流：KV 记 feedback:lastPurge，默认 12 小时内不重复跑。没有这层的话，一天来
-// 十条反馈就会对 GitHub 写十次 feedback.json，纯属自找 409。
-//
-// 并发：清理是「读 sha → 写回」，和用户提交/改状态共用同一个文件，必然有概率撞
-// 409（sha 过期）。撞了就重读一次重算，第二次还失败就放弃 —— 下次触发自会再来。
+// 节流：KV 记 feedback:lastPurge，默认 12 小时内不重复跑。
+// 读写统一走 _lib/feedbackStore.js（KV）；写完即生效，不再有 git sha 冲突。
 
 import { getAppConfig } from './appConfig.js';
 import { toTs } from './timeParse.js';
+import { readFeedbackStore, writeFeedbackStore } from './feedbackStore.js';
 
-const REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor' };
 const DEFAULT_DAYS = 30;
 const MIN_RUN_GAP_MS = 12 * 3600 * 1000;
 const THROTTLE_KEY = 'feedback:lastPurge';
 
 // 历史上前端只写过 'rejected'；这里多认几种写法，避免早期手工改过的数据漏清。
 const REJECTED = new Set(['rejected', 'reject', 'declined', 'denied', 'refused']);
-
-function ghHeaders(token) {
-	return {
-		Authorization: 'Bearer ' + token,
-		Accept: 'application/vnd.github+json',
-		'Content-Type': 'application/json; charset=utf-8',
-		'User-Agent': 'Arknights-Feedback-Cleanup'
-	};
-}
-
-function decodeContent(fileData) {
-	const bin = atob(fileData.content || '');
-	const bytes = new Uint8Array(bin.length);
-	for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-	return new TextDecoder('utf-8').decode(bytes);
-}
-
-function encodeContent(text) {
-	const bytes = new TextEncoder().encode(text);
-	let bin = '';
-	const chunk = 0x8000;
-	for (let i = 0; i < bytes.length; i += chunk) {
-		bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-	}
-	return btoa(bin);
-}
-
 /** 判定一条工单是不是「已拒绝」 */
 export function isRejected(f) {
 	if (!f || typeof f !== 'object') return false;
@@ -125,87 +94,43 @@ export function planPurge(list, opts) {
 }
 
 /**
- * 同步执行一次清理。
+ * 同步执行一次清理（读写 KV 反馈存储）。
  * @param {object} env
  * @param {{days?:number, dryRun?:boolean, force?:boolean}} opts
  * @returns {{ok:boolean, dryRun?:boolean, days?:number, total?:number, removed?:Array, kept?:number, error?:string, skipped?:boolean}}
  */
 export async function purgeRejected(env, opts) {
 	const o = opts || {};
-	const token = String((env && env.GITHUB_TOKEN) || '').trim();
-	if (!token) return { ok: false, error: '缺少 GITHUB_TOKEN，无法清理' };
 
 	let cfg = null;
 	try { cfg = await getAppConfig(env); } catch (e) { /* KV 挂了就用默认值 */ }
 	const fb = (cfg && cfg.feedback) || {};
-	const filePath = fb.storagePath || 'feedback.json';
-	const branch = fb.branch || 'master';
 	const days = Math.max(1, Number(o.days || fb.retentionDays || DEFAULT_DAYS) || DEFAULT_DAYS);
 
-	// 最多两轮：第一轮撞 sha 冲突就重读重算，第二轮仍失败就放弃
-	for (let attempt = 0; attempt < 2; attempt++) {
-		const getRes = await fetch(
-			`https://api.github.com/repos/${REPO.owner}/${REPO.repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`,
-			{ headers: ghHeaders(token) }
-		);
+	let store;
+	try {
+		store = await readFeedbackStore(env);
+	} catch (e) {
+		return { ok: false, error: '读取反馈存储失败: ' + (e && e.message) };
+	}
+	const list = store.list;
 
-		if (getRes.status === 404) {
-			return { ok: true, days, total: 0, removed: [], kept: 0, dryRun: !!o.dryRun };
-		}
-		if (!getRes.ok) {
-			const t = await getRes.text().catch(() => '');
-			return { ok: false, error: `读取 ${filePath} 失败: ${getRes.status} ${t.slice(0, 120)}` };
-		}
+	// 判定全在 planPurge 里（纯函数，有属性测试兜底）
+	const { removed, kept } = planPurge(list, { days });
 
-		const fileData = await getRes.json();
-		let list;
-		try {
-			list = JSON.parse(decodeContent(fileData));
-		} catch (e) {
-			return { ok: false, error: 'feedback.json 不是合法 JSON，已放弃（避免写坏数据）' };
-		}
-		if (!Array.isArray(list)) {
-			return { ok: false, error: 'feedback.json 顶层不是数组，已放弃' };
-		}
-
-		// 判定全在 planPurge 里（纯函数，有属性测试兜底）
-		const { removed, kept } = planPurge(list, { days });
-
-		if (!removed.length) {
-			return { ok: true, days, total: list.length, removed: [], kept: list.length, dryRun: !!o.dryRun };
-		}
-		if (o.dryRun) {
-			return { ok: true, days, total: list.length, removed, kept: kept.length, dryRun: true };
-		}
-
-		const putRes = await fetch(
-			`https://api.github.com/repos/${REPO.owner}/${REPO.repo}/contents/${filePath}`,
-			{
-				method: 'PUT',
-				headers: ghHeaders(token),
-				body: JSON.stringify({
-					message: `清理已拒绝反馈 ${removed.length} 条（超过 ${days} 天）`,
-					content: encodeContent(JSON.stringify(kept, null, 2)),
-					branch,
-					sha: fileData.sha
-				})
-			}
-		);
-
-		if (putRes.ok) {
-			return { ok: true, days, total: list.length, removed, kept: kept.length, dryRun: false };
-		}
-
-		// 409 / 422 = sha 过期（有人同时提交或改状态），重读一次再来
-		const status = putRes.status;
-		if (attempt === 0 && (status === 409 || status === 422)) {
-			continue;
-		}
-		const t = await putRes.text().catch(() => '');
-		return { ok: false, error: `写回 ${filePath} 失败: ${status} ${t.slice(0, 120)}` };
+	if (!removed.length) {
+		return { ok: true, days, total: list.length, removed: [], kept: list.length, dryRun: !!o.dryRun };
+	}
+	if (o.dryRun) {
+		return { ok: true, days, total: list.length, removed, kept: kept.length, dryRun: true };
 	}
 
-	return { ok: false, error: '写回冲突，已放弃（下次触发会重试）' };
+	try {
+		await writeFeedbackStore(store, kept, `清理已拒绝反馈 ${removed.length} 条（超过 ${days} 天）`);
+	} catch (e) {
+		return { ok: false, error: '写回反馈存储失败: ' + (e && e.message) };
+	}
+	return { ok: true, days, total: list.length, removed, kept: kept.length, dryRun: false };
 }
 
 /**

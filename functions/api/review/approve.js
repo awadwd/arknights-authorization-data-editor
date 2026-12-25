@@ -1,19 +1,18 @@
 // 审核通过 -> 直接把修改打进 Box_Id.json -> 开 PR（不再只改状态）
 //
 // 流程：
-//   1) 读 feedback.json 找到这条反馈
+//   1) 从 KV 反馈存储（_lib/feedbackStore.js）找到这条反馈
 //   2) 把 feedback.modifyData 作为补丁打到对应盒号记录上（支持 a.b.c 嵌套路径）
 //   3) dryRun=true 时只返回 diff，给审核人确认（前端先预览再提交）
-//   4) 正式提交：建分支 -> 改 Box_Id.json -> 开 PR，并把 prUrl 写回 feedback.json
+//   4) 正式提交：建分支 -> 改 Box_Id.json -> 开 PR，并把 prUrl 写回反馈存储
 //
 // 注意：这里只开 PR 不合并。仓库的合并权限留在仓库管理员手里（和你现在的审核习惯一致）。
 
 import { getAppConfig } from '../_lib/appConfig.js';
 import { verifyRequest } from '../_lib/auth.js';
-import { getRepoFile, putFile } from '../_lib/gh.js';
+import { readFeedbackStore, writeFeedbackStore } from '../_lib/feedbackStore.js';
 import { resolveTarget, readFile, commitAndOpenPR } from '../_lib/repoWrite.js';
 
-const EDITOR_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor', branch: 'master' };
 const BOX_FILE = 'Box_Id.json';
 const INDEX_FILE = 'Box_Index.json';
 
@@ -223,25 +222,18 @@ function deriveModify(feedback, box, parsed) {
   return { modify, notes, alreadyExists };
 }
 
-async function loadFeedback(token, cfg) {
-  const fb = (cfg && cfg.feedback) || {};
-  const path = fb.storagePath || 'feedback.json';
-  const branch = fb.branch || EDITOR_REPO.branch;
-  const file = await getRepoFile(token, EDITOR_REPO.owner, EDITOR_REPO.repo, path, branch);
-  if (!file) throw new Error('feedback.json 读取失败');
-  let list;
-  try { list = JSON.parse(file.text); } catch (e) { throw new Error('feedback.json 不是合法 JSON'); }
-  return { list, sha: file.sha, path, branch };
+async function loadFeedback(env) {
+  // 工单存 KV（首读自动迁移历史 feedback.json），不再从仓库文件读取
+  return await readFeedbackStore(env);
 }
 
-async function markApproved(token, ctx, feedbackId, reviewInfo) {
-  const { list, sha, path, branch } = ctx;
-  const idx = list.findIndex(f => String(f.id) === String(feedbackId));
+async function markApproved(ctx, feedbackId, reviewInfo) {
+  const { list } = ctx;
+  const idx = list.findIndex(f => f && String(f.id) === String(feedbackId));
   if (idx < 0) return false;
   list[idx].status = 'approved';
   list[idx].reviewInfo = reviewInfo;
-  await putFile(token, EDITOR_REPO.owner, EDITOR_REPO.repo, path, JSON.stringify(list, null, 2), sha, branch,
-    `review: 通过反馈 #${feedbackId}`);
+  await writeFeedbackStore(ctx, list, `review: 通过反馈 #${feedbackId}`);
   return true;
 }
 
@@ -257,10 +249,9 @@ export async function onRequestPost(context) {
   if (!feedbackId) return json({ success: false, error: 'feedbackId required' }, 400);
 
   const cfg = await getAppConfig(env);
-  const editorToken = auth.source === 'github' ? auth.token : (env.GITHUB_TOKEN || auth.token);
 
   let fbCtx;
-  try { fbCtx = await loadFeedback(editorToken, cfg); }
+  try { fbCtx = await loadFeedback(env); }
   catch (e) { return json({ success: false, error: e.message }, 500); }
 
   const feedback = fbCtx.list.find(f => String(f.id) === String(feedbackId));
@@ -380,7 +371,7 @@ export async function onRequestPost(context) {
 
   let marked = false;
   try {
-    marked = await markApproved(editorToken, fbCtx, feedback.id, {
+    marked = await markApproved(fbCtx, feedback.id, {
       reviewer: auth.username,
       reviewTime: new Date().toISOString(),
       reason: '',

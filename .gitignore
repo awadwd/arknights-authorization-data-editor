@@ -31,3 +31,9 @@ server/config.json
 # Test files
 test-*.js
 *.test.js
+
+# Runtime feedback data（已迁移到 KV）
+feedback.json
+
+# Wrangler 本地缓存 / 构建产物
+server/.wrangler/

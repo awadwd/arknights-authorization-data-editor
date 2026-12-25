@@ -11,17 +11,15 @@
 //   · 老工单没有 userName / allowCredit 的（改造前提交）不参与统计；
 //   · 排序：次数降序 → 最近一次有效贡献时间降序。
 //
-// 之所以放在服务端算：客户端拿不到完整的 feedback.json（里面还有联系方式、来源哈希），
-// 也不可能把几百条工单下发到手机上去聚合。
+// 之所以放在服务端算：客户端拿不到完整工单列表（里面还有联系方式、来源哈希），
+// 也不可能把几百条工单下发到手机上去聚合。工单现已存 KV（见 _lib/feedbackStore.js）。
 //
 // 缓存：模块内存 5 分钟 + 节点级边缘缓存 5 分钟，客户端再加 10 分钟本地缓存。
-// 有效贡献次数不会秒级变化，没必要每次进「关于我们」都回源读 GitHub。
+// 有效贡献次数不会秒级变化，没必要每次进「关于我们」都读 KV。
 
-import { getAppConfig } from './_lib/appConfig.js';
-import { getRepoFile } from './_lib/gh.js';
+import { readFeedbackStore } from './_lib/feedbackStore.js';
 import { edgeGet, edgePut } from './_lib/edgeCache.js';
 
-const EDITOR_REPO = { owner: 'awadwd', repo: 'arknights-authorization-data-editor', branch: 'master' };
 const MIN_COUNT = 3;
 const MEM_TTL = 5 * 60 * 1000;
 const EDGE_TTL = 300;
@@ -37,42 +35,6 @@ function json(data, status, maxAge) {
       'Access-Control-Allow-Origin': '*'
     }
   });
-}
-
-/** 读 feedback.json：优先带 token 走 API；没配 token 时退回 public raw */
-async function readFeedbackList(env, cfg) {
-  const fb = (cfg && cfg.feedback) || {};
-  const path = fb.storagePath || 'feedback.json';
-  const branch = fb.branch || EDITOR_REPO.branch;
-  const token = env && env.GITHUB_TOKEN ? String(env.GITHUB_TOKEN).trim() : '';
-
-  if (token) {
-    try {
-      const file = await getRepoFile(token, EDITOR_REPO.owner, EDITOR_REPO.repo, path, branch);
-      if (file && file.text) {
-        const list = JSON.parse(file.text);
-        if (Array.isArray(list)) return list;
-      }
-    } catch (e) {
-      console.error('[contributors] 读 feedback.json 失败：', e && e.message);
-    }
-  }
-
-  // 降级：仓库是 public，raw 也能读到（多一层网络，但不至于整块功能挂掉）
-  try {
-    const url = `https://raw.githubusercontent.com/${EDITOR_REPO.owner}/${EDITOR_REPO.repo}/${branch}/${path}`;
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'arknights-passport-sync/1.0', Accept: 'application/json' },
-      cf: { cacheEverything: true, cacheTtl: 120 }
-    });
-    if (res.ok) {
-      const list = JSON.parse(await res.text());
-      if (Array.isArray(list)) return list;
-    }
-  } catch (e) {
-    console.error('[contributors] raw 兜底读取失败：', e && e.message);
-  }
-  return null;
 }
 
 /** 昵称清洗：去控制字符、限长，避免把奇怪的东西原样贴到「关于我们」 */
@@ -127,10 +89,13 @@ export async function onRequest(context) {
     return json(_mem.data, 200, EDGE_TTL);
   }
 
-  let cfg = null;
-  try { cfg = await getAppConfig(env); } catch (e) { cfg = null; }
-
-  const list = await readFeedbackList(env, cfg);
+  let list = null;
+  try {
+    const store = await readFeedbackStore(env);
+    list = store.list;
+  } catch (e) {
+    console.error('[contributors] 读反馈存储失败：', e && e.message);
+  }
   if (!list) {
     // 拿不到工单：不要把「没人贡献」这种假结论缓存下来，直接让客户端用静态名单
     return json(

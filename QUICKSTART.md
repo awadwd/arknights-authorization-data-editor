@@ -1,203 +1,43 @@
-# Quick Start Guide - Arknights Tool Editor
+# Quick Start Guide — Arknights Tool Editor
 
-## 🚀 One-Command Startup
-
-After installing dependencies, simply run:
+## 本地运行
 
 ```bash
-npm start
-```
-
-This will:
-1. ✅ Check and create `.env` file if missing
-2. ✅ Start the backend server (Port 3000)
-3. ✅ Wait 3 seconds for backend to initialize
-4. ✅ Start the frontend dev server (Port 5173)
-5. ✅ Display access URLs
-
-## 📋 Complete Setup Instructions
-
-### Step 1: Install Prerequisites
-
-1. **Git** - https://git-scm.com/downloads
-   ```bash
-   git --version  # Verify installation
-   ```
-
-2. **Node.js** (v14+) - https://nodejs.org/
-   ```bash
-   node --version  # Verify installation
-   npm --version   # Verify installation
-   ```
-
-3. **GitHub Personal Access Token**
-   - Go to: https://github.com/settings/tokens
-   - Click "Generate new token (classic)"
-   - Select scope: ✅ `repo` (full repository access)
-   - Generate and **copy the token** (you won't see it again!)
-
-### Step 2: Install Dependencies
-
-```bash
-# Install frontend dependencies
+git clone https://github.com/awadwd/arknights-authorization-data-editor.git
+cd arknights-authorization-data-editor
 npm install
-
-# Install backend dependencies  
-cd server
-npm install
-cd ..
-```
-
-### Step 3: Configure Environment
-
-```bash
-# Copy the example environment file
-cp server/.env.example server/.env
-
-# Edit server/.env with your credentials
-notepad server/.env  # Windows
-# or
-nano server/.env     # Linux/Mac
-```
-
-**Fill in your GitHub credentials:**
-```env
-GITHUB_USERNAME=your_github_username
-GITHUB_TOKEN=ghp_your_token_here
-```
-
-### Step 4: Start the Application
-
-```bash
-npm start
-```
-
-The application will automatically:
-- Create `.env` file if missing (you'll need to edit it)
-- Start backend server at http://localhost:3000
-- Start frontend at http://localhost:5173
-
-### Step 5: Access the Editor
-
-Open your browser and navigate to:
-```
-http://localhost:5173
-```
-
-## 🔧 Manual Startup (Alternative)
-
-If `npm start` doesn't work, start servers manually:
-
-**Terminal 1 (Backend):**
-```bash
-cd server
-node server.js
-# Or with auto-restart:
-# npm run dev
-```
-
-**Terminal 2 (Frontend):**
-```bash
 npm run dev
 ```
 
-## 📝 Using the Editor
+打开 http://localhost:5173 。
 
-### 1. Authentication
-- Enter your GitHub username
-- Enter your Personal Access Token
-- Click "Authenticate"
-- ✅ Credentials are stored **locally only**
+- 依赖：Node.js 18+（建议 22）
+- 完整部署（Cloudflare Pages / Worker / KV / 环境变量）见 [DEPLOY.md](DEPLOY.md)
+- 功能说明见 [README.md](README.md)
 
-### 2. Repository Setup
-- Click "Clone/Update Repository"
-- Waits for repository to clone (first time only)
-- ✅ Repository clones to `server/data/repo/`
+## 使用要点
 
-### 3. Edit Files
-- Switch between `Box_id.json`, `Version.json`, `searchWord.json`
-- Edit JSON directly in the editor
-- ✅ Real-time JSON validation
+1. 用 GitHub 账号登录（或填 PAT），凭证只保存在本地。
+2. 在编辑器里修改 `Box_Id.json`、`Version.json`、`searchWord.json`，实时校验 JSON。
+3. 点「保存并创建 PR」：自动在**数据仓库** `awadwd/arknights-authorization-data` 建分支，并向其 **`dev` 分支**发起 Pull Request。
 
-### 4. Save and Create PR
-- Enter a commit message
-- Click "Save & Create PR"
-- ✅ Automatically:
-  - Creates a new branch (never commits to main)
-  - Saves your changes
-  - Commits and pushes
-  - Creates PR to **dev branch** (NOT main)
+## 分支规范
 
-### 5. Manual Commands (Fallback)
-If the web app doesn't work:
-- Click "Get Manual Git Commands"
-- Copy the commands
-- Run them in your terminal
+| 仓库 | 规范 |
+|------|------|
+| 数据仓库 `awadwd/arknights-authorization-data` | 改动一律提 PR 到 `dev`；`main` 为正式版，禁止直接向 `main` 提 PR |
+| 本仓库 `awadwd/arknights-authorization-data-editor` | 基于 `main` 新建分支开发，向 `main` 提 PR |
 
-## ⚠️ Important Rules
+## 反馈工单
 
-🚫 **NEVER commit to main branch** - PRs to main will be **rejected**  
-✅ **Always target dev branch** for Pull Requests  
-✅ **Validate JSON** before saving  
-✅ **Use descriptive commit messages**  
+工单存 Cloudflare KV（`AUTH_STORE` · `feedback:list`），不再写入仓库中的 `feedback.json`；历史工单首次读取时自动迁入。
 
-## 🔍 Troubleshooting
+## 常见问题
 
-### Problem: "Authentication failed"
-- ✅ Check username is correct
-- ✅ Check token has `repo` scope
-- ✅ Check token hasn't expired
-- ✅ Verify token at: https://github.com/settings/tokens
+- **鉴权失败**：确认 PAT 有 `repo` 权限且未过期。
+- **创建 PR 失败**：确认目标为数据仓库 `dev` 分支、分支名不重复、账号有推送权限。
+- **JSON 校验报错**：检查缺少逗号、括号未闭合、末尾多余逗号。
 
-### Problem: "Repository clone failed"
-- ✅ Check internet connection
-- ✅ Check Git installation: `git --version`
-- ✅ Verify repository access rights
-- ✅ Check GitHub token permissions
+## 问题反馈
 
-### Problem: "JSON validation error"
-- ✅ Use a JSON validator: https://jsonlint.com/
-- ✅ Check for missing commas
-- ✅ Check for unclosed brackets
-- ✅ Check for trailing commas (not allowed in JSON)
-
-### Problem: "PR creation failed"
-- ✅ Ensure not pushing to main branch
-- ✅ Check branch name is unique
-- ✅ Verify push access to repository
-- ✅ Check GitHub token hasn't expired
-
-### Problem: "Port already in use"
-- ✅ Change backend port in `server/.env` (PORT=3001)
-- ✅ Change frontend port in `vite.config.js`
-- ✅ Kill existing processes: `npx kill-port 3000 5173`
-
-## 📚 Project Structure
-
-```
-arknightstoolWorkspace/
-├── server/               # Backend (Node.js + Express)
-│   ├── server.js        # Main server file
-│   ├── package.json     # Backend dependencies
-│   ├── .env.example     # Environment template
-│   └── data/            # Local storage
-│       ├── config.json  # Local config
-│       └── repo/        # Cloned repository
-├── src/                 # Frontend (Vue 3)
-│   ├── App.vue         # Main component
-│   ├── main.js         # Entry point
-│   └── index.css       # Styles
-├── start.js             # One-command startup
-├── README.md            # Full documentation
-└── QUICKSTART.md       # This file
-```
-
-## 🆘 Getting Help
-
-1. **Check README.md** - Full documentation
-2. **GitHub Issues** - https://github.com/awadwd/arknights-authorization-data/issues
-3. **GitCode Mirror** - https://gitcode.com/huangjinzhou1/ArknightsAuthorization_Series/issues
-
----
-
-**Made with ❤️ for the Arknights community**
+- GitHub Issues：<https://github.com/awadwd/arknights-authorization-data-editor/issues>
