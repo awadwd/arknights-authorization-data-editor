@@ -126,11 +126,18 @@
     return page(1).then(function () { return all; });
   }
 
-  function upload(payload) {
-    var token = getToken();
+  function askToken() {
+    var v = prompt('粘贴采集令牌（后台 → 市价 → 千岛接入 → 采集令牌）', getToken());
+    if (v !== null) {
+      GM_setValue(KEY_TOKEN, String(v).trim());
+      ui('已保存采集令牌，开始采集…');
+    }
+  }
+
+  function upload(payload, token) {
+    if (!token) { token = getToken(); }
     if (!token) {
-      ui('缺少采集令牌（菜单 → 设置采集令牌）', false);
-      return Promise.reject(new Error('no token'));
+      return Promise.reject(new Error('缺少采集令牌：点篡改猴图标 →「设置采集令牌」填入（后台「市价 → 千岛接入」里复制）'));
     }
     var api = getApi();
     return new Promise(function (resolve, reject) {
@@ -155,13 +162,20 @@
   var running = false;
   function run(manual) {
     if (running) return;
+    if (!getToken()) {
+      if (manual) askToken();
+      if (!getToken()) {
+        ui('缺少采集令牌：点篡改猴图标 →「设置采集令牌」填入（后台「市价 → 千岛接入」里复制）', false);
+        return;
+      }
+    }
     running = true;
     var t = new Date();
     ui((manual ? '手动采集中… ' : '自动采集中… ') + t.toTimeString().slice(0, 8));
     Promise.all([collectCarousel().catch(function () { return []; }), collectPosts()]).then(function (arr) {
       var carousel = arr[0], posts = arr[1] || [];
       if (!carousel.length && !posts.length) throw new Error('没抓到数据（Cookie 可能失效，请重新登录微博）');
-      return upload({ carousel: carousel, posts: posts }).then(function (data) {
+      return upload({ carousel: carousel, posts: posts }, getToken()).then(function (data) {
         var st = (data && data.stats) || {};
         var msg = '主图 ' + carousel.length + ' · 博文 ' + posts.length +
           ' · 新增主图 ' + (st.carouselAdded || 0) + ' / 博文 ' + (st.postsAdded || 0) +
@@ -180,10 +194,7 @@
   }
 
   GM_registerMenuCommand('立即采集并上传', function () { run(true); });
-  GM_registerMenuCommand('设置采集令牌', function () {
-    var v = prompt('后台（编辑仓库）→ 配置页 → 采集令牌（X-Collect-Token）', getToken());
-    if (v !== null) GM_setValue(KEY_TOKEN, String(v).trim());
-  });
+  GM_registerMenuCommand('设置采集令牌', askToken);
   GM_registerMenuCommand('设置 API 地址', function () {
     var v = prompt('服务端地址（Cloudflare Pages 域名）', getApi());
     if (v !== null) GM_setValue(KEY_API, String(v).trim() || DEFAULT_API);

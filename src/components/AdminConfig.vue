@@ -293,6 +293,82 @@
           </div>
           <span class="form-hint">打开开关才会覆盖；关掉即刻回到「程序自动上下架」。</span>
         </div>
+        <!-- 微博主图 / 博文（服务端存档） -->
+        <div class="panel wb-admin">
+          <div class="wb-admin-head">
+            <h3 class="panel-title" style="margin:0;">微博主图 / 博文（采集存档）</h3>
+            <div class="wb-admin-actions">
+              <button class="btn btn-secondary" type="button" @click="loadWeibo" :disabled="weiboLoading">
+                {{ weiboLoading ? '加载中...' : '刷新' }}
+              </button>
+              <button class="btn btn-primary" type="button" @click="weiboForceTick" :disabled="weiboTicking">
+                {{ weiboTicking ? '检查中...' : '立即检查推送' }}
+              </button>
+            </div>
+          </div>
+          <p class="form-hint" style="margin:0 0 10px;">
+            油猴脚本：<a :href="weiboScriptUrl" target="_blank" rel="noopener">{{ weiboScriptUrl }}</a>
+            （<code>weibo.com/u/6441489862</code> 自动采集主图与博文并上传）。采集令牌共用「市价 → 千岛接入」里生成的那枚。
+            客户端首页优先读这份存档，服务端为空 / 超时 / 报错再回退直链。
+          </p>
+          <div v-if="weiboErr" class="alert alert-danger">{{ weiboErr }}</div>
+          <div v-else-if="weiboLoading && !weibo" class="form-hint">正在读取微博存档...</div>
+          <template v-else-if="weibo">
+            <div class="wb-meta">
+              <span>最近采集：<b>{{ weibo.updatedAt ? formatTime(new Date(weibo.updatedAt).toISOString()) : '从未' }}</b></span>
+              <span>轮播主图：<b>{{ (weibo.carousel || []).length }}</b> 张</span>
+              <span>博文：<b>{{ (weibo.posts || []).length }}</b> 条</span>
+              <span>采集令牌：<b :class="weibo.collectToken && weibo.collectToken.set ? 'wb-ok' : 'wb-bad'">{{ weibo.collectToken && weibo.collectToken.set ? '已配置 ' + weibo.collectToken.hint : '未生成' }}</b></span>
+              <span>PushPlus：<b :class="weibo.pushConfigured ? 'wb-ok' : 'wb-bad'">{{ weibo.pushConfigured ? '已配置' : '未配置' }}</b></span>
+            </div>
+            <div v-if="weiboTickMsg" class="badge badge-connected" style="margin-bottom:8px;">{{ weiboTickMsg }}</div>
+            <div v-if="!weibo.updatedAt && !(weibo.carousel || []).length && !(weibo.posts || []).length" class="wb-empty">
+              还没有采集数据：装好上面的油猴脚本 → 菜单「设置采集令牌」填入令牌 → 打开微博主页，右下角胶囊变绿后这里就会出现内容。
+            </div>
+            <template v-else>
+              <h4 class="wb-sub">轮播主图（60 天未再出现自动清理）</h4>
+              <div v-if="(weibo.carousel || []).length" class="wb-carousel">
+                <a v-for="c in weibo.carousel" :key="c.id" class="wb-car" :href="c.linkUrl || 'https://weibo.com/u/6441489862'" target="_blank" rel="noopener">
+                  <img :src="c.imageUrl" :alt="c.title || '主图'" loading="lazy" />
+                  <div class="wb-car-meta">
+                    <span class="wb-car-title">{{ c.title || '（无标题）' }}</span>
+                    <span class="wb-car-life">最近出现 {{ formatTime(new Date(c.lastSeenAt).toISOString()) }} · {{ weiboClearText(c) }}</span>
+                  </div>
+                </a>
+              </div>
+              <div v-else class="wb-empty">暂无轮播主图</div>
+
+              <h4 class="wb-sub">博文（置顶 / 【上新】优先；时间点前 12h / 到点 / 过 12h 各推一次 PushPlus）</h4>
+              <div v-if="(weibo.posts || []).length" class="wb-posts">
+                <div class="wb-post" v-for="p in weibo.posts" :key="p.mid">
+                  <div class="wb-post-head">
+                    <span v-if="p.isTop" class="wb-tag wb-tag-top">置顶</span>
+                    <span v-if="p.isNew" class="wb-tag wb-tag-new">上新</span>
+                    <span v-if="p.targetLabel" class="wb-target">时间点 {{ p.targetLabel }}</span>
+                    <span class="wb-push-flags">
+                      提醒：
+                      <span :class="p.notified && p.notified.pre ? 'wb-ok' : 'wb-dim'">前12h</span> /
+                      <span :class="p.notified && p.notified.on ? 'wb-ok' : 'wb-dim'">到点</span> /
+                      <span :class="p.notified && p.notified.after ? 'wb-ok' : 'wb-dim'">后12h</span>
+                    </span>
+                  </div>
+                  <div class="wb-post-body">{{ p.text }}</div>
+                  <div v-if="p.pics && p.pics.length" class="wb-pics">
+                    <a v-for="(u, i) in p.pics" :key="i" :href="u" target="_blank" rel="noopener">
+                      <img :src="u" loading="lazy" />
+                    </a>
+                  </div>
+                  <div class="wb-post-foot">
+                    <span class="wb-dim">发博 {{ formatTime(new Date(p.createdAt).toISOString()) }} · 采集 {{ formatTime(new Date(p.lastSeenAt).toISOString()) }}</span>
+                    <a :href="p.link" target="_blank" rel="noopener">在微博打开 ↗</a>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="wb-empty">暂无博文</div>
+            </template>
+          </template>
+        </div>
+
         <!-- 通知 -->
         <div class="panel">
           <h3 class="panel-title">通知（PushPlus）</h3>
@@ -388,9 +464,22 @@ export default {
       testPushErr: '',
       // 服务端推送诊断：有没有 token、上次真推是什么结果
       pushState: { configured: false, fromEnv: false, fromKv: false, last: null },
+      // 微博采集存档（服务端 KV weibo:home）
+      weibo: null,
+      weiboLoading: false,
+      weiboErr: '',
+      weiboTicking: false,
+      weiboTickMsg: '',
     }
   },
   computed: {
+    weiboScriptUrl() {
+      try {
+        return location.origin + '/weibo.user.js'
+      } catch (e) {
+        return '/weibo.user.js'
+      }
+    },
     pushStatusText() {
       const st = this.pushState || {}
       if (st.fromEnv) return '✓ 服务端：已配置（来自环境变量 PUSHPLUS_TOKEN）'
@@ -439,6 +528,7 @@ export default {
     if (this.isOwnerAuth) {
       await this.load()
       await this.loadPushState()
+      await this.loadWeibo()
       await this.loadSyncStatus()
       await this.loadTables()
       // 打开本页时如果已经超过同步间隔，自动补跑一次（不依赖任何外部定时器）
@@ -691,6 +781,45 @@ export default {
           }
         }
       } catch (e) { /* 诊断接口挂了不影响页面 */ }
+    },
+    async loadWeibo() {
+      this.weiboLoading = true
+      this.weiboErr = ''
+      try {
+        const { data } = await axios.get('/api/admin/weibo')
+        if (data && data.success) this.weibo = data
+        else this.weiboErr = (data && data.error) || '读取微博存档失败'
+      } catch (e) {
+        this.weiboErr = (e.response && e.response.data && e.response.data.error) || e.message
+      } finally {
+        this.weiboLoading = false
+      }
+    },
+    async weiboForceTick() {
+      this.weiboTicking = true
+      this.weiboTickMsg = ''
+      this.weiboErr = ''
+      try {
+        const { data } = await axios.post('/api/admin/weibo', { action: 'tick' })
+        if (data && data.success) {
+          const r = data.result || {}
+          this.weiboTickMsg = '已检查 ' + (r.checked || 0) + ' 条博文，本次推送 ' + (r.sent || 0) + ' 条' + (r.skipped ? '（' + r.skipped + '）' : '')
+          await this.loadWeibo()
+          setTimeout(() => { this.weiboTickMsg = '' }, 6000)
+        } else {
+          this.weiboErr = (data && data.error) || '检查推送失败'
+        }
+      } catch (e) {
+        this.weiboErr = (e.response && e.response.data && e.response.data.error) || e.message
+      } finally {
+        this.weiboTicking = false
+      }
+    },
+    weiboClearText(c) {
+      const exp = Number(c && c.expiresAt) || ((Number(c && c.lastSeenAt) || 0) + 60 * 24 * 3600 * 1000)
+      const days = Math.ceil((exp - Date.now()) / 86400000)
+      if (days <= 0) return '已到期，本次刷新后清理'
+      return days + ' 天后清理'
     },
     async testPush() {
       this.testingPush = true
@@ -968,4 +1097,148 @@ export default {
 }
 .switch input:checked + .slider { background: #409eff; }
 .switch input:checked + .slider::before { transform: translateX(20px); }
+
+/* ===== 微博采集存档面板 ===== */
+.wb-admin-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.wb-admin-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wb-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  font-size: 13px;
+  color: #606266;
+  margin-bottom: 12px;
+}
+.wb-ok { color: #15803d; }
+.wb-bad { color: #b91c1c; }
+.wb-dim { color: #909399; }
+.wb-empty {
+  padding: 14px 16px;
+  border: 1px dashed #d4d4d8;
+  border-radius: 8px;
+  color: #909399;
+  font-size: 13px;
+  background: #fafafa;
+}
+.wb-sub {
+  margin: 16px 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #303133;
+}
+.wb-carousel {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+.wb-car {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #e4e4e7;
+  border-radius: 8px;
+  overflow: hidden;
+  text-decoration: none;
+  color: inherit;
+  background: #fff;
+}
+.wb-car img {
+  width: 100%;
+  height: 108px;
+  object-fit: cover;
+  display: block;
+  background: #f4f4f5;
+}
+.wb-car-meta {
+  padding: 6px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.wb-car-title {
+  color: #303133;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wb-car-life { color: #909399; font-size: 11px; }
+.wb-posts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wb-post {
+  border: 1px solid #e4e4e7;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fff;
+}
+.wb-post-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.wb-tag {
+  color: #fff;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  line-height: 18px;
+}
+.wb-tag-top { background: #303133; }
+.wb-tag-new { background: #ef4444; }
+.wb-target {
+  color: #b45309;
+  background: #fef3c7;
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+.wb-push-flags { margin-left: auto; color: #606266; }
+.wb-post-body {
+  font-size: 13px;
+  line-height: 1.65;
+  color: #303133;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 140px;
+  overflow: auto;
+}
+.wb-pics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.wb-pics img {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: #f4f4f5;
+}
+.wb-post-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.wb-post-foot a { color: #2563eb; text-decoration: none; }
+
 </style>
