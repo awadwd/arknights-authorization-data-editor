@@ -18,7 +18,7 @@
 1. 在后台「配置 → 价格/采集」页生成 **采集令牌**（与千岛采集共用 `prices.qiandao.collectToken`），
    也可改用环境变量 `WEIBO_COLLECT_TOKEN`（请求头 `X-Collect-Token`）。
 2. 浏览器安装 Tampermonkey，打开
-   `https://arknightsauthorizationseriesdataeditor.pages.dev/weibo.user.js` 安装。
+   `https://arknightsauthorizationseriesdata-editor.pages.dev/weibo.user.js` 安装。
 3. 在微博页面点油猴菜单「设置采集令牌」填入上面的令牌；脚本每 5 分钟自动采集一次，右下角有状态胶囊。
 4. 推送用的 PushPlus token 沿用现有配置：环境变量 `PUSHPLUS_TOKEN` 或后台 `notify.pushplusToken`。
 5. 定时推送：`weibo-push.yml` 每 30 分钟请求一次；如配置了 GitHub Secret `SYNC_TOKEN`
@@ -31,3 +31,13 @@
 - 博文卡片：服务端返回的置顶 /【上新】博文展示在首页，点「看详情」跳到对应微博博文
   （`https://weibo.com/6441489862/<mblogid>`，微博会自动定位到该条）。
 - 缓存：成功内存缓存 3 分钟，失败负缓存 2 分钟；轮播图两个月未出现在采集结果中即被服务端清理。
+
+## 上线验证
+
+1. 浏览器打开 <https://arknightsauthorizationseriesdata-editor.pages.dev/api/weibo/home>，
+   返回 `{"ok":true,...}` 说明接口已部署；`carousel`/`posts` 为空数组说明**还没有采集数据**
+   （需要先跑油猴脚本上报一次）。
+2. 打开 <https://arknightsauthorizationseriesdata-editor.pages.dev/weibo.user.js> 应为脚本源码。
+3. 采集成功后再刷新上面的 home 接口，应能看到 `carousel` 与 `posts`；客户端首页随即出现主图与博文卡片。
+4. 注意域名带连字符：`arknightsauthorizationseriesdata-editor.pages.dev`
+   （不带连字符的旧写法解析不到，脚本/工作流已统一修正）。

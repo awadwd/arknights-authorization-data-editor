@@ -265,7 +265,7 @@ dev 服务**（`vite` / `npm start` 都没有 Pages Functions，`POST /api/price
 KV 里的，换到线上不通用。
 
 处理：把「编辑器地址」改成你线上部署的地址（自建就填自己的域名，默认
-`https://arknightsauthorizationseriesdataeditor.pages.dev`），到线上「千岛接入 → 采集令牌」重新生成一个，
+`https://arknightsauthorizationseriesdata-editor.pages.dev`），到线上「千岛接入 → 采集令牌」重新生成一个，
 再点面板上的「检查通道」——它会直接把这个地址的返回状态码和内容类型打出来，通了再点「上传」。
 实在不想折腾上传，「复制 JSON」粘回编辑器「控制台脚本」页签一样能存（上传失败时脚本也会自动把这批
 JSON 塞进剪贴板）。

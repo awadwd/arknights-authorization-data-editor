@@ -21,7 +21,7 @@ jobs:
         env:
           SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: |
-          BASE="https://arknightsauthorizationseriesdataeditor.pages.dev"
+          BASE="https://arknightsauthorizationseriesdata-editor.pages.dev"
           if [ -n "$SYNC_TOKEN" ]; then
             curl -sS -m 25 -X POST "$BASE/api/weibo/push" -H "X-Sync-Token: $SYNC_TOKEN" -H "Content-Type: application/json" -d '{}'
           else

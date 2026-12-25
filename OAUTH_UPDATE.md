@@ -8,12 +8,12 @@
 
 | 字段 | 值 |
 |------|-----|
-| Homepage URL | `https://arknightsauthorizationseriesdataeditor.pages.dev` |
+| Homepage URL | `https://arknightsauthorizationseriesdata-editor.pages.dev` |
 | Authorization callback URL | `https://arknights-api.2726269007.workers.dev/api/auth/callback` |
 
 ## 部署信息
 
-- **前端**: https://arknightsauthorizationseriesdataeditor.pages.dev
+- **前端**: https://arknightsauthorizationseriesdata-editor.pages.dev
 - **后端**: https://arknights-api.2726269007.workers.dev
 
 ## 环境变量

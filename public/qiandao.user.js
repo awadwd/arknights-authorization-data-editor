@@ -27,7 +27,7 @@
 (function () {
   'use strict';
 
-  var DEFAULT_BASE = 'https://arknightsauthorizationseriesdataeditor.pages.dev';
+  var DEFAULT_BASE = 'https://arknightsauthorizationseriesdata-editor.pages.dev';
   var LS_BASE = 'qd_collect_editor_base';
   var LS_TOKEN = 'qd_collect_token';
   var LS_AUTO = 'qd_collect_auto';

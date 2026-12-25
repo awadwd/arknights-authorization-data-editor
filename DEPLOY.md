@@ -1,6 +1,6 @@
 # 部署指南 — GitHub + Cloudflare Pages
 
-线上地址：<https://arknightsauthorizationseriesdataeditor.pages.dev>
+线上地址：<https://arknightsauthorizationseriesdata-editor.pages.dev>
 
 ## 架构
 

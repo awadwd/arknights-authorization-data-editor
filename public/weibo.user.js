@@ -13,7 +13,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
 // @grant        GM_notification
-// @connect      arknightsauthorizationseriesdataeditor.pages.dev
+// @connect      arknightsauthorizationseriesdata-editor.pages.dev
 // @connect      *
 // ==/UserScript==
 
@@ -22,7 +22,7 @@
 
   var UID = '6441489862';
   var PROFILE = 'https://weibo.com/u/' + UID;
-  var DEFAULT_API = 'https://arknightsauthorizationseriesdataeditor.pages.dev';
+  var DEFAULT_API = 'https://arknightsauthorizationseriesdata-editor.pages.dev';
   var KEY_API = 'wu_api_base';
   var KEY_TOKEN = 'wu_collect_token';
   var INTERVAL_MS = 5 * 60 * 1000;
