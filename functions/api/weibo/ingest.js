@@ -7,6 +7,17 @@
 import { getAppConfig } from '../_lib/appConfig.js';
 import { verifyCollectToken } from '../_lib/collectAuth.js';
 import { mergeWeibo } from '../_lib/weiboStore.js';
+
+/** 后台「首页消息」跳转链接里的博文代码（mblogid）；没配/没开则空串 */
+async function noticePostCode(env) {
+  try {
+    const c = await getAppConfig(env);
+    const n = (c && c.homeNotice) || {};
+    if (!n.enabled) return '';
+    const m = String(n.url || '').match(/weibo\.com\/(?:\d+|u\/\d+)\/([A-Za-z0-9]+)/);
+    return m ? m[1] : '';
+  } catch (e) { return ''; }
+}
 import { tickWeiboPush } from '../_lib/weiboPush.js';
 
 const CORS = {
@@ -42,8 +53,16 @@ export async function onRequest(context) {
   }
 
   const now = Date.now();
-  const { store, stats } = await mergeWeibo(env, body, now);
+  const noticeCode = await noticePostCode(env);
+  const { store, stats } = await mergeWeibo(env, body, now, { noticeCode });
   let push = null;
   try { push = await tickWeiboPush(env, now); } catch (e) { /* ignore */ }
-  return json({ ok: true, updatedAt: store.updatedAt, stats, push });
+  return json({
+    ok: true,
+    updatedAt: store.updatedAt,
+    stats,
+    push,
+    // 客户端（油猴脚本）拿到 wanted 后，如果本次扫描结果里有这条，会追加上传一次
+    wanted: noticeCode ? [noticeCode] : [],
+  });
 }

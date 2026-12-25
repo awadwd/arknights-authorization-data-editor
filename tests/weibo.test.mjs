@@ -46,6 +46,31 @@ assert.equal(pruneWeibo(store, later), true);
 assert.equal(store.carousel.length, 0); // wb-1 在 t0+1s 更新过，但也超过 60 天（差值刚好 60 天+58s）
 console.log('merge/prune ok');
 
+// --- 只保留置顶 / 【上新】 / 手动添加 ---
+{
+  const mem2 = new Map();
+  const env2 = { AUTH_STORE: { get: async (k) => (mem2.has(k) ? mem2.get(k) : null), put: async (k, v) => { mem2.set(k, v); } } };
+  let r2 = await mergeWeibo(env2, {
+    carousel: [],
+    posts: [
+      { mid: 'p1', text: '【上新】新活动', createdAt: t0 - 1000 },
+      { mid: 'p2', text: '日常营业博文（不该入库）', createdAt: t0 - 2000 },
+      { mid: 'p3', text: '置顶的公告', createdAt: t0 - 3000, isTop: true },
+      { mid: 'p4', text: '手动点选添加的', createdAt: t0 - 4000, manual: true },
+    ],
+  }, t0);
+  assert.equal(r2.stats.postsAdded, 3, '只入库 置顶/上新/手动 三条');
+  assert.deepEqual(r2.store.posts.map((p) => p.mid).sort(), ['p1', 'p3', 'p4']);
+  // 存量里混进来的日常博文会被清掉
+  const raw = JSON.parse(mem2.get('weibo:home'));
+  raw.posts.push({ mid: 'old', text: '旧日常博文', createdAt: t0, isTop: false, isNew: false });
+  mem2.set('weibo:home', JSON.stringify(raw));
+  const st2 = await readWeibo(env2);
+  pruneWeibo(st2, t0 + 10);
+  assert.equal(st2.posts.some((p) => p.mid === 'old'), false, '存量日常博文被清理');
+  console.log('keep-filter ok');
+}
+
 // --- 推送窗口 ---
 const calls = [];
 globalThis.fetch = async (url, init) => {

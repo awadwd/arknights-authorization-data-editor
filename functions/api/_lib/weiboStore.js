@@ -6,7 +6,8 @@
 //     posts:[{mid,mblogid,text,pics,createdAt,isTop,isNew,link,firstSeenAt,lastSeenAt,
 //             targetTime,targetLabel,notified:{pre,on,after}}] }
 // 轮播图：两个月（60 天）没再出现在采集结果里 → 清理（lastSeenAt 超过 60 天）。
-// 博文：只保留最近 120 天或仍带未来时间点的，最多 80 条。
+// 博文：只收「置顶 / 带【上新】字样 / 手动点选添加」的（其余日常博文一律丢弃）；
+//       再保留最近 120 天或仍带未来时间点的，最多 80 条。
 
 import { detectLatestTime } from './weiboTime.js';
 
@@ -48,6 +49,11 @@ function cleanPics(v) {
   return out.slice(0, 9);
 }
 
+/** 只有置顶 / 【上新】 / 手动添加 / 首页消息链接指向的博文才入库（其余日常博文直接丢弃） */
+export function keepPost(p) {
+  return !!(p && (p.isTop || p.isNew || p.manual || p.noticeRef));
+}
+
 /** 清理过期数据（就地修改并返回是否有变更） */
 export function pruneWeibo(data, nowMs) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
@@ -61,6 +67,7 @@ export function pruneWeibo(data, nowMs) {
 
   const posts = asArray(data.posts).filter((p) => {
     if (!p || (!p.text && !(p.pics && p.pics.length))) return false;
+    if (!keepPost(p)) return false;
     const created = Number(p.createdAt) || Number(p.firstSeenAt) || 0;
     const futureTarget = Number(p.targetTime) > now - 2 * 24 * 3600 * 1000;
     return futureTarget || !created || now - created <= POST_TTL_MS;
@@ -110,8 +117,9 @@ export async function writeWeibo(env, data) {
  * 合并一次采集快照。
  * payload: { carousel:[{id,imageUrl,linkUrl,title}], posts:[{mid,mblogid,text,pics,createdAt,isTop,isNew,link}] }
  */
-export async function mergeWeibo(env, payload, nowMs) {
+export async function mergeWeibo(env, payload, nowMs, opts) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const noticeCode = str(opts && opts.noticeCode);
   const store = await readWeibo(env);
   const stats = { carouselAdded: 0, postsAdded: 0, postsUpdated: 0, removedCarousel: 0, removedPosts: 0 };
   const beforeCar = store.carousel.length, beforePosts = store.posts.length;
@@ -146,17 +154,26 @@ export async function mergeWeibo(env, payload, nowMs) {
   store.carousel = Array.from(carMap.values());
 
   // ---- 博文 ----
+  // 历史存量里混进来的日常博文先清掉（规则：只留 置顶 / 【上新】 / 手动添加）
   const postMap = new Map();
-  for (const p of store.posts) postMap.set(String(p.mid || p.mblogid), p);
+  for (const p of store.posts) {
+    if (!keepPost(p)) continue;
+    postMap.set(String(p.mid || p.mblogid), p);
+  }
   for (const raw of asArray(payload && payload.posts)) {
     const mid = str(raw.mid || raw.id || raw.mblogid);
     const text = str(raw.text || raw.text_raw);
     const pics = cleanPics(raw.pics);
     if (!mid || (!text && !pics.length)) continue;
     const old = postMap.get(mid);
+    const manual = !!(raw.manual || raw.isManual || (old && old.manual));
     const isNew = raw.isNew != null ? !!raw.isNew : /【上新】|#上新#/i.test(text);
     const createdAt = toMs(raw.createdAt || raw.created_at) || (old && old.createdAt) || now;
     const isTop = !!(raw.isTop || raw.pinned || raw.top);
+    // 后台「首页消息」配的跳转链接指向的那条博文：即使不是置顶/上新也要留住（客户端「看详情」要用）
+    const noticeRef = !!noticeCode && (str(raw.mblogid) === noticeCode || mid === noticeCode);
+    // 只要 置顶 / 【上新】 / 手动点选 / 首页消息引用；其余日常博文直接跳过（不新增、同 mid 也不再更新）
+    if (!isTop && !isNew && !manual && !noticeRef) continue;
     const link = normalizePostLink(Object.assign({}, raw, { mid }));
     const tgt = detectLatestTime(text, now);
     const notified = (old && old.notified) || { pre: false, on: false, after: false };
@@ -167,6 +184,8 @@ export async function mergeWeibo(env, payload, nowMs) {
       old.pics = pics;
       old.isNew = isNew;
       old.isTop = isTop;
+      old.manual = manual;
+      old.noticeRef = !!(old.noticeRef || noticeRef);
       old.link = link;
       old.createdAt = createdAt;
       old.lastSeenAt = now;
@@ -186,6 +205,8 @@ export async function mergeWeibo(env, payload, nowMs) {
         createdAt,
         isTop,
         isNew,
+        manual,
+        noticeRef,
         link,
         firstSeenAt: now,
         lastSeenAt: now,
