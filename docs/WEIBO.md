@@ -1,0 +1,33 @@
+# 微博主图 / 博文采集与提醒
+
+## 组成
+
+| 位置 | 作用 |
+| --- | --- |
+| `public/weibo.user.js` | 油猴脚本：在 `weibo.com/u/6441489862` 页面采集轮播主图、置顶/【上新】博文、一般博文，POST 到 `/api/weibo/ingest` |
+| `functions/api/weibo/ingest.js` | 接收采集快照，合并进 KV `weibo:home`（`AUTH_STORE`） |
+| `functions/api/weibo/home.js` | 客户端读取服务端存档（轮播 + 博文），顺带做一次推送检查（5 分钟节流） |
+| `functions/api/weibo/push.js` | 定时检查博文最晚时间点，前 12h / 到点 / 后 12h 各推一次 PushPlus |
+| `.github/workflows/weibo-push.yml` | 每 30 分钟触发一次 `/api/weibo/push`（可选配 Secret `SYNC_TOKEN`） |
+| `functions/api/_lib/weiboStore.js` | KV 存取、去重合并、过期清理（轮播 60 天未再出现即删除；博文 120 天/最多 80 条） |
+| `functions/api/_lib/weiboTime.js` | 从博文文本识别多个时间点并取最晚一个 |
+| `functions/api/_lib/weiboPush.js` | 推送窗口判断 + PushPlus 去重 |
+
+## 启用步骤
+
+1. 在后台「配置 → 价格/采集」页生成 **采集令牌**（与千岛采集共用 `prices.qiandao.collectToken`），
+   也可改用环境变量 `WEIBO_COLLECT_TOKEN`（请求头 `X-Collect-Token`）。
+2. 浏览器安装 Tampermonkey，打开
+   `https://arknightsauthorizationseriesdataeditor.pages.dev/weibo.user.js` 安装。
+3. 在微博页面点油猴菜单「设置采集令牌」填入上面的令牌；脚本每 5 分钟自动采集一次，右下角有状态胶囊。
+4. 推送用的 PushPlus token 沿用现有配置：环境变量 `PUSHPLUS_TOKEN` 或后台 `notify.pushplusToken`。
+5. 定时推送：`weibo-push.yml` 每 30 分钟请求一次；如配置了 GitHub Secret `SYNC_TOKEN`
+   会带 `X-Sync-Token` 请求头。客户端访问 `/api/weibo/home` 时也会顺带检查（5 分钟节流）。
+
+## 客户端行为
+
+- 首页轮播：先请求 `/api/weibo/home`（3.5 秒超时）；失败/超时/空数据 → 直链微博 `getFocusPic` →
+  再兜底知晓云 `choearth_notice`。
+- 博文卡片：服务端返回的置顶 /【上新】博文展示在首页，点「看详情」跳到对应微博博文
+  （`https://weibo.com/6441489862/<mblogid>`，微博会自动定位到该条）。
+- 缓存：成功内存缓存 3 分钟，失败负缓存 2 分钟；轮播图两个月未出现在采集结果中即被服务端清理。

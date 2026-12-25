@@ -1,0 +1,206 @@
+// 微博主图 / 博文 服务端存档（KV）
+// ---------------------------------------------------------------------------
+// 数据来源：public/weibo.user.js（油猴脚本）在微博页面里抓取后 POST /api/weibo/ingest。
+// 存 KV `weibo:home`，结构：
+//   { updatedAt, carousel:[{id,imageUrl,linkUrl,title,firstSeenAt,lastSeenAt}],
+//     posts:[{mid,mblogid,text,pics,createdAt,isTop,isNew,link,firstSeenAt,lastSeenAt,
+//             targetTime,targetLabel,notified:{pre,on,after}}] }
+// 轮播图：两个月（60 天）没再出现在采集结果里 → 清理（lastSeenAt 超过 60 天）。
+// 博文：只保留最近 120 天或仍带未来时间点的，最多 80 条。
+
+import { detectLatestTime } from './weiboTime.js';
+
+export const WEIBO_KV_KEY = 'weibo:home';
+export const CAROUSEL_TTL_MS = 60 * 24 * 3600 * 1000;
+export const POST_TTL_MS = 120 * 24 * 3600 * 1000;
+const MAX_POSTS = 80;
+const PROFILE = 'https://weibo.com/u/6441489862';
+
+export function emptyWeibo() {
+  return { updatedAt: 0, carousel: [], posts: [] };
+}
+
+function asArray(v) { return Array.isArray(v) ? v : []; }
+function str(v) { return String(v == null ? '' : v).trim(); }
+function toMs(v) {
+  if (v == null || v === '') return 0;
+  if (typeof v === 'number') return v < 1e12 ? v * 1000 : v;
+  const t = Date.parse(v);
+  return Number.isNaN(t) ? 0 : t;
+}
+
+export function normalizePostLink(p) {
+  const link = str(p && p.link);
+  if (link) return link;
+  const mblogid = str(p && p.mblogid);
+  const mid = str(p && (p.mid || p.id));
+  if (mblogid) return `https://weibo.com/6441489862/${mblogid}`;
+  if (mid) return `https://weibo.com/6441489862/${mid}`;
+  return PROFILE;
+}
+
+function cleanPics(v) {
+  const out = [];
+  for (const u of asArray(v)) {
+    const s = str(u);
+    if (s && /^https?:\/\//i.test(s) && !out.includes(s)) out.push(s);
+  }
+  return out.slice(0, 9);
+}
+
+/** 清理过期数据（就地修改并返回是否有变更） */
+export function pruneWeibo(data, nowMs) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  let changed = false;
+  const car = asArray(data.carousel).filter((it) => {
+    const seen = Number(it.lastSeenAt) || Number(it.firstSeenAt) || 0;
+    return it && it.imageUrl && seen && now - seen <= CAROUSEL_TTL_MS;
+  });
+  if (car.length !== asArray(data.carousel).length) changed = true;
+  data.carousel = car;
+
+  const posts = asArray(data.posts).filter((p) => {
+    if (!p || (!p.text && !(p.pics && p.pics.length))) return false;
+    const created = Number(p.createdAt) || Number(p.firstSeenAt) || 0;
+    const futureTarget = Number(p.targetTime) > now - 2 * 24 * 3600 * 1000;
+    return futureTarget || !created || now - created <= POST_TTL_MS;
+  });
+  // 置顶 / 带未来时间点 / 新博文优先，其余按时间倒序，截断
+  posts.sort((a, b) => {
+    const fa = (b.targetTime && b.targetTime > now) || b.isTop ? 1 : 0;
+    const fb = (a.targetTime && a.targetTime > now) || a.isTop ? 1 : 0;
+    if (fa !== fb) return fb - fa;
+    return (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
+  });
+  const cut = posts.slice(0, MAX_POSTS);
+  if (cut.length !== asArray(data.posts).length) changed = true;
+  data.posts = cut;
+  if (!Array.isArray(data.carousel)) { data.carousel = []; changed = true; }
+  if (!Array.isArray(data.posts)) { data.posts = []; changed = true; }
+  return changed;
+}
+
+export async function readWeibo(env) {
+  if (!env || !env.AUTH_STORE) return emptyWeibo();
+  try {
+    const raw = await env.AUTH_STORE.get(WEIBO_KV_KEY);
+    if (!raw) return emptyWeibo();
+    const d = JSON.parse(raw);
+    const base = emptyWeibo();
+    base.updatedAt = Number(d.updatedAt) || 0;
+    base.carousel = asArray(d.carousel);
+    base.posts = asArray(d.posts);
+    return base;
+  } catch (e) {
+    return emptyWeibo();
+  }
+}
+
+export async function writeWeibo(env, data) {
+  if (!env || !env.AUTH_STORE) return false;
+  try {
+    await env.AUTH_STORE.put(WEIBO_KV_KEY, JSON.stringify(data));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 合并一次采集快照。
+ * payload: { carousel:[{id,imageUrl,linkUrl,title}], posts:[{mid,mblogid,text,pics,createdAt,isTop,isNew,link}] }
+ */
+export async function mergeWeibo(env, payload, nowMs) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const store = await readWeibo(env);
+  const stats = { carouselAdded: 0, postsAdded: 0, postsUpdated: 0, removedCarousel: 0, removedPosts: 0 };
+  const beforeCar = store.carousel.length, beforePosts = store.posts.length;
+
+  // ---- 轮播 ----
+  const carMap = new Map();
+  for (const it of store.carousel) carMap.set(String(it.id), it);
+  const seenCar = new Set();
+  for (const raw of asArray(payload && payload.carousel)) {
+    const imageUrl = str(raw && (raw.imageUrl || raw.url));
+    if (!imageUrl) continue;
+    const id = str(raw.id || raw.pid) || ('img:' + imageUrl.slice(-48));
+    seenCar.add(id);
+    const old = carMap.get(id);
+    if (old) {
+      old.imageUrl = imageUrl;
+      old.title = str(raw.title) || old.title || '';
+      old.linkUrl = str(raw.linkUrl) || old.linkUrl || PROFILE;
+      old.lastSeenAt = now;
+    } else {
+      carMap.set(id, {
+        id,
+        imageUrl,
+        linkUrl: str(raw.linkUrl) || PROFILE,
+        title: str(raw.title) || '',
+        firstSeenAt: now,
+        lastSeenAt: now,
+      });
+      stats.carouselAdded++;
+    }
+  }
+  store.carousel = Array.from(carMap.values());
+
+  // ---- 博文 ----
+  const postMap = new Map();
+  for (const p of store.posts) postMap.set(String(p.mid || p.mblogid), p);
+  for (const raw of asArray(payload && payload.posts)) {
+    const mid = str(raw.mid || raw.id || raw.mblogid);
+    const text = str(raw.text || raw.text_raw);
+    const pics = cleanPics(raw.pics);
+    if (!mid || (!text && !pics.length)) continue;
+    const old = postMap.get(mid);
+    const isNew = raw.isNew != null ? !!raw.isNew : /【上新】|#上新#/i.test(text);
+    const createdAt = toMs(raw.createdAt || raw.created_at) || (old && old.createdAt) || now;
+    const isTop = !!(raw.isTop || raw.pinned || raw.top);
+    const link = normalizePostLink(Object.assign({}, raw, { mid }));
+    const tgt = detectLatestTime(text, now);
+    const notified = (old && old.notified) || { pre: false, on: false, after: false };
+    if (old) {
+      const changed = old.text !== text || JSON.stringify(old.pics || []) !== JSON.stringify(pics) || old.isTop !== isTop;
+      if (changed) stats.postsUpdated++;
+      old.text = text;
+      old.pics = pics;
+      old.isNew = isNew;
+      old.isTop = isTop;
+      old.link = link;
+      old.createdAt = createdAt;
+      old.lastSeenAt = now;
+      // 博文文本改了：重新识别时间点；时间点变了就重置已通知标记
+      const newTs = tgt ? tgt.ts : 0;
+      if (newTs !== (Number(old.targetTime) || 0)) {
+        old.targetTime = newTs;
+        old.targetLabel = tgt ? tgt.label : '';
+        old.notified = { pre: false, on: false, after: false };
+      }
+    } else {
+      postMap.set(mid, {
+        mid,
+        mblogid: str(raw.mblogid),
+        text,
+        pics,
+        createdAt,
+        isTop,
+        isNew,
+        link,
+        firstSeenAt: now,
+        lastSeenAt: now,
+        targetTime: tgt ? tgt.ts : 0,
+        targetLabel: tgt ? tgt.label : '',
+        notified,
+      });
+      stats.postsAdded++;
+    }
+  }
+  store.posts = Array.from(postMap.values());
+  store.updatedAt = now;
+  pruneWeibo(store, now);
+  stats.removedCarousel = Math.max(0, beforeCar + stats.carouselAdded - store.carousel.length);
+  stats.removedPosts = Math.max(0, beforePosts + stats.postsAdded - store.posts.length);
+  await writeWeibo(env, store);
+  return { store, stats };
+}

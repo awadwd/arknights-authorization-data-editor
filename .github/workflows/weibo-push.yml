@@ -1,0 +1,30 @@
+name: Weibo Reminder Push
+
+# 每 30 分钟让服务端检查一次微博博文时间点（前 12h / 到点 / 后 12h），
+# 命中窗口且有新阶段 → PushPlus 推送。服务端自带 5 分钟节流与去重标记。
+# 需要配置仓库 Secret：SYNC_TOKEN（与后台同步令牌一致）；未配置时接口按公开触发处理。
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: weibo-push
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Tick weibo push
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          BASE="https://arknightsauthorizationseriesdataeditor.pages.dev"
+          if [ -n "$SYNC_TOKEN" ]; then
+            curl -sS -m 25 -X POST "$BASE/api/weibo/push" -H "X-Sync-Token: $SYNC_TOKEN" -H "Content-Type: application/json" -d '{}'
+          else
+            curl -sS -m 25 -X POST "$BASE/api/weibo/push" -H "Content-Type: application/json" -d '{}'
+          fi
+          echo
