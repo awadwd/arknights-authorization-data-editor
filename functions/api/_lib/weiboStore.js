@@ -46,7 +46,7 @@ function cleanPics(v) {
     const s = str(u);
     if (s && /^https?:\/\//i.test(s) && !out.includes(s)) out.push(s);
   }
-  return out.slice(0, 9);
+  return out.slice(0, 24);
 }
 
 /** 只有置顶 / 【上新】 / 手动添加 / 首页消息链接指向的博文才入库（其余日常博文直接丢弃） */

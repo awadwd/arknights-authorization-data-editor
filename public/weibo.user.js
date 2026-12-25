@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         方舟通行证 · 微博主图/博文采集
 // @namespace    https://github.com/awadwd/arknights-authorization-data-editor
-// @version      1.2.1
+// @version      1.2.2
 // @description  采集 weibo.com/u/6441489862 的轮播主图、置顶/【上新】博文（含最晚时间点），上传到服务端存档；抓不到时可在菜单里手动点选页面元素添加。
 // @author       awadwd
 // @match        https://weibo.com/u/6441489862*
@@ -222,7 +222,7 @@
       mid: mid,
       mblogid: mblogid,
       text: text,
-      pics: pics.slice(0, 9),
+      pics: pics,
       createdAt: Number.isNaN(created) ? 0 : created,
       isTop: st.isTop === 1 || st.isTop === true || st.mblogtype === 2,
       isNew: /【上新】|#上新#/.test(text),
@@ -263,7 +263,23 @@
       var keep = raw.filter(function (p) {
         return p.isTop || p.isNew || /【上新】|#上新#/.test(p.text || '');
       });
-      return { list: keep, raw: raw, scanned: scanned };
+      // 列表接口对多图博文只给前 9 张（长图/第 10 张之后会缺），逐条回查详情补全配图
+      return Promise.all(keep.map(function (p) {
+        return wxGet('/ajax/statuses/show?id=' + encodeURIComponent(p.mid)).then(function (json) {
+          var st = (json && json.data && (json.data.id || json.data.mid || json.data.text)) ? json.data : json;
+          if (!st || (!st.text && !st.text_raw && !st.pic_infos && !st.pics)) return p;
+          var d = mapStatus(st);
+          if (!d.mid) return p;
+          d.isTop = d.isTop || p.isTop;
+          d.isNew = d.isNew || p.isNew;
+          return d;
+        }).catch(function () { return p; });
+      })).then(function (fresh) {
+        var byMid = {};
+        fresh.forEach(function (p) { byMid[p.mid] = p; });
+        raw = raw.map(function (p) { return byMid[p.mid] || p; });
+        return { list: fresh, raw: raw, scanned: scanned };
+      });
     });
   }
 
