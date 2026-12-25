@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         方舟通行证 · 微博主图/博文采集
 // @namespace    https://github.com/awadwd/arknights-authorization-data-editor
-// @version      1.2.2
+// @version      1.2.3
 // @description  采集 weibo.com/u/6441489862 的轮播主图、置顶/【上新】博文（含最晚时间点），上传到服务端存档；抓不到时可在菜单里手动点选页面元素添加。
 // @author       awadwd
 // @match        https://weibo.com/u/6441489862*
@@ -68,10 +68,139 @@
     return '';
   }
 
+  /** 清理纯文本：去零宽字符，删掉末尾误混进来的「…展开 / 展开全文 / 收起」按钮字样 */
+  function cleanPlain(txt) {
+    var t = String(txt || '').replace(/\r/g, '').replace(/\u200b/g, '');
+    for (var k = 0; k < 4; k++) {
+      var n = t.replace(/(?:…|\.{3}|\s|^)\s*(?:展开全文|展开|收起)$/, '').trim();
+      if (n === t) break;
+      t = n;
+    }
+    return t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
   function stripHtml(html) {
     var d = document.createElement('div');
     d.innerHTML = String(html || '');
-    return (d.textContent || '').replace(/\u200b/g, '').trim();
+    // 微博正文 HTML 里带「展开全文 / 展开 / 收起」操作链接，不清掉会混进正文变成「…展开收起」
+    var ops = d.querySelectorAll('a, button, span');
+    for (var i = ops.length - 1; i >= 0; i--) {
+      var el = ops[i];
+      var t = String(el.textContent || '').replace(/\u200b/g, '').trim();
+      if (/^(?:展开全文|展开|收起|全文)$/.test(t) && el.parentNode) el.parentNode.removeChild(el);
+    }
+    return cleanPlain(d.textContent || '');
+  }
+
+  /**
+   * 判断一条微博的正文是否被截断（长文）：
+   * 列表接口 / 未带长文参数的详情接口，正文只给前 ~163 字并用一串 \u200b 占位，
+   * 同时带 isLongText:true / textLength 明显大于实际文本。
+   */
+  function needLongText(st, text) {
+    if (st) {
+      var f = st.isLongText;
+      if (f === true || f === 1 || f === '1' || f === 'true') return true;
+      var rawTxt = String(st.text_raw || st.text || '');
+      if (/\u200b{2,}/.test(rawTxt)) return true;
+      var total = Number(st.textLength || st.longTextLength) || 0;
+      var got = String(text || '').replace(/\s+/g, '').length;
+      if (total > 0 && got + 12 < total) return true;
+    }
+    return /(?:\.\.\.|…)\s*$/.test(String(text || '').trim());
+  }
+
+  /**
+   * 拉长文全文：微博长文正文截断在 ~163 字，需另请求长文接口（按长度择优，短的不覆盖原文）
+   *   1) weibo.com /ajax/statuses/show?id=&isGetLongText=true → longText.content（或完整 text）
+   *   2) m.weibo.cn /statuses/extend?id= → data.longTextContent
+   */
+  function fetchLongText(mid, mblogid, curText) {
+    var cur = String(curText || '');
+    function pick(html, plain) {
+      var t = html ? cleanPlain(stripHtml(html)) : '';
+      if (!t) t = cleanPlain(plain || '');
+      return t.length > cur.length ? t : '';
+    }
+    function showOnce(id) {
+      return fetch('/ajax/statuses/show?id=' + encodeURIComponent(id) + '&isGetLongText=true', {
+        credentials: 'include',
+        headers: { 'Accept': 'application/json, text/plain, */*', 'X-Requested-With': 'XMLHttpRequest' }
+      }).then(function (r) { return r.ok ? r.json() : null; }).then(function (json) {
+        var st = (json && json.data && (json.data.text || json.data.text_raw || json.data.longText)) ? json.data : json;
+        if (!st) return '';
+        var lt = st.longText;
+        var html = '';
+        if (typeof lt === 'string') html = lt;
+        else if (lt && typeof lt === 'object') html = lt.content || lt.longTextContent || lt.text || '';
+        return pick(html, st.text) || pick(st.text || '');
+      }).catch(function () { return ''; });
+    }
+    function viaShow() {
+      // 详情接口 mblogid / mid 两种 id 都认，先用 mblogid（与微博链接一致），拿不到再试 mid
+      var ids = [];
+      if (mblogid) ids.push(mblogid);
+      if (mid && ids.indexOf(mid) === -1) ids.push(mid);
+      if (!ids.length) return Promise.resolve('');
+      var seq = function (i) {
+        if (i >= ids.length) return Promise.resolve('');
+        return showOnce(ids[i]).then(function (t) {
+          if (t) return t;
+          // 内容没变长也继续试下一个 id（可能 id 形态不对）
+          return i + 1 < ids.length ? seq(i + 1) : '';
+        });
+      };
+      return seq(0);
+    }
+    function viaExtend() {
+      if (!mid) return Promise.resolve('');
+      return fetch('https://m.weibo.cn/statuses/extend?id=' + encodeURIComponent(mid), {
+        credentials: 'include',
+        headers: { 'Accept': 'application/json, text/plain, */*', 'X-Requested-With': 'XMLHttpRequest' }
+      }).then(function (r) { return r.ok ? r.json() : null; }).then(function (json) {
+        var d = (json && json.data) || json || {};
+        var html = '';
+        if (typeof d.longTextContent === 'string') html = d.longTextContent;
+        else if (d.longText && typeof d.longText === 'object') html = d.longText.content || d.longText.longTextContent || '';
+        else if (typeof d.longText === 'string') html = d.longText;
+        else if (typeof d.content === 'string') html = d.content;
+        return pick(html, d.text_raw || '') || pick('', d.text || '');
+      }).catch(function () { return ''; });
+    }
+    return Promise.all([viaShow(), viaExtend()]).then(function (arr) {
+      var best = cur;
+      arr.forEach(function (t) { if (t && t.length > best.length) best = t; });
+      return best;
+    });
+  }
+
+  /** 单条博文回查详情：补全全部配图（列表只给前 9 张）+ 把被截断的长文补成全文 */
+  function loadFullPost(p) {
+    var id = (p && (p.mid || p.mblogid)) || '';
+    if (!id) return Promise.resolve(p);
+    return wxGet('/ajax/statuses/show?id=' + encodeURIComponent(id)).then(function (json) {
+      var st = (json && json.data && (json.data.id || json.data.mid || json.data.text)) ? json.data : json;
+      var out = p;
+      if (st && (st.text || st.text_raw || st.pic_infos || st.pics)) {
+        var d = mapStatus(st);
+        if (d && d.mid) {
+          d.isTop = d.isTop || p.isTop;
+          d.isNew = d.isNew || p.isNew;
+          if (!d.mblogid) d.mblogid = p.mblogid || '';
+          if (!d.createdAt) d.createdAt = p.createdAt || 0;
+          if (!d.link || /\/$/.test(d.link)) d.link = p.link || d.link;
+          out = d;
+        }
+      }
+      // 置顶/上新/手动/消息引用都是少量博文：统一请求一次长文全文（有则取更长的那份）
+      return fetchLongText(out.mid, out.mblogid, out.text).then(function (full) {
+        if (full && full.length > String(out.text || '').length) {
+          out.text = full;
+          out.isNew = out.isNew || /【上新】|#上新#/.test(full);
+        }
+        return out;
+      }).catch(function () { return out; });
+    }).catch(function () { return p; });
   }
 
   function wxGet(url) {
@@ -201,7 +330,9 @@
   }
 
   function mapStatus(st) {
-    var text = st.text_raw || stripHtml(st.text || '');
+    var rawText = st.text_raw ? cleanPlain(st.text_raw) : '';
+    var htmlText = stripHtml(st.text || '');
+    var text = htmlText.length > rawText.length ? htmlText : rawText;
     var pics = [];
     if (st.pic_infos && typeof st.pic_infos === 'object') {
       Object.keys(st.pic_infos).forEach(function (pid) {
@@ -263,17 +394,9 @@
       var keep = raw.filter(function (p) {
         return p.isTop || p.isNew || /【上新】|#上新#/.test(p.text || '');
       });
-      // 列表接口对多图博文只给前 9 张（长图/第 10 张之后会缺），逐条回查详情补全配图
+      // 逐条回查详情：补全多图配图（列表只给前 9 张）+ 长文正文补全（列表截断在 ~163 字）
       return Promise.all(keep.map(function (p) {
-        return wxGet('/ajax/statuses/show?id=' + encodeURIComponent(p.mid)).then(function (json) {
-          var st = (json && json.data && (json.data.id || json.data.mid || json.data.text)) ? json.data : json;
-          if (!st || (!st.text && !st.text_raw && !st.pic_infos && !st.pics)) return p;
-          var d = mapStatus(st);
-          if (!d.mid) return p;
-          d.isTop = d.isTop || p.isTop;
-          d.isNew = d.isNew || p.isNew;
-          return d;
-        }).catch(function () { return p; });
+        return loadFullPost(p);
       })).then(function (fresh) {
         var byMid = {};
         fresh.forEach(function (p) { byMid[p.mid] = p; });
@@ -330,8 +453,10 @@
       return wanted.indexOf(p.mblogid) !== -1 || wanted.indexOf(p.mid) !== -1;
     });
     if (!extra.length) return Promise.resolve(null);
-    return upload({ carousel: [], posts: extra }, getToken()).then(function (d2) {
-      return { list: extra, data: d2 };
+    return Promise.all(extra.map(function (p) { return loadFullPost(p); })).then(function (full) {
+      return upload({ carousel: [], posts: full }, getToken()).then(function (d2) {
+        return { list: full, data: d2 };
+      });
     }).catch(function () { return null; });
   }
 
@@ -429,7 +554,11 @@
         if (!st || (!st.text && !st.text_raw && !st.pic_infos && !st.pics)) throw new Error('没拿到博文内容');
         var post = mapStatus(st);
         post.manual = true;
-        return upload({ carousel: [], posts: [post] }, getToken()).then(function () {
+        return loadFullPost(post).then(function (full) {
+          post = full;
+          post.manual = true;
+          return upload({ carousel: [], posts: [post] }, getToken());
+        }).then(function () {
           return '已手动添加博文：' + String(post.text || '').replace(/\s+/g, ' ').slice(0, 22);
         });
       });
