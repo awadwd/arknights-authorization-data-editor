@@ -44,12 +44,12 @@ export const KC_DATA = {
       "created_at": 1788758285,
       "created_by": 91866855,
       "id": "6a9e490d25e6e431460d8518",
-      "imageurl": "https://wx4.sinaimg.cn/large/006Uk2Fyly8ijnjx2972dj30fk078acs.jpg",
+      "imageurl": "https://wx4.sinaimg.cn/large/006Uk2Fyly8ikb313fk8hj30fk07876o.jpg",
       "linkUrl": "https://mingrifangzhou.tmall.com/",
       "read_perm": [
         "user:anonymous"
       ],
-      "updated_at": 1796377778,
+      "updated_at": 1798193949,
       "write_perm": [
         "user:anonymous"
       ]
