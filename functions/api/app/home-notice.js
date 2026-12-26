@@ -8,6 +8,7 @@
 //   { ok, enabled, title, date, sub, url, updatedAt }
 
 import { getAppConfig } from '../_lib/appConfig.js';
+import { readWeibo } from '../_lib/weiboStore.js';
 
 function cors() {
   return {
@@ -18,9 +19,57 @@ function cors() {
   };
 }
 
+function beijingDate(ts) {
+  const t = Number(ts) || 0;
+  if (!t) return '';
+  try {
+    return new Date(t + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  } catch (e) { return ''; }
+}
+
+/** 从博文正文里取一个短标题：优先 〓…〓，其次去掉话题标签的第一行 */
+function shortTitle(text) {
+  const raw = String(text || '').replace(/\r/g, '');
+  const m = raw.match(/〓\s*([^〓]+?)\s*〓/);
+  if (m) {
+    let t = m[1].replace(/\s+/g, ' ').trim();
+    const parts = t.split(/[｜|]/).map((x) => x.trim()).filter(Boolean);
+    if (parts.length > 1 && parts[parts.length - 1].length >= 2) t = parts[parts.length - 1];
+    return t.slice(0, 30);
+  }
+  for (const line of raw.split(/\n+/)) {
+    const c = line.replace(/#[^#\s]+#?/g, ' ').replace(/\s+/g, ' ').trim();
+    if (c) return c.length > 24 ? c.slice(0, 24) + '…' : c;
+  }
+  return '官博消息';
+}
+
 export async function onRequestGet(context) {
   try {
     const cfg = await getAppConfig(context.env);
+    // 后台在微博博文上勾选的「首页近期消息」优先（只允许一条），没有再回落到人工配置
+    try {
+      const st = await readWeibo(context.env);
+      const p = (st.posts || []).find((x) => x && x.isHomeNotice);
+      if (p) {
+        const title = String(p.label || '').trim() || shortTitle(p.text);
+        const ts = Number(p.targetTime) || Number(p.createdAt) || Number(st.updatedAt) || 0;
+        const date = beijingDate(ts);
+        if (title && date) {
+          return new Response(JSON.stringify({
+            ok: true,
+            enabled: true,
+            title,
+            date,
+            sub: [p.passBox, p.passCategory].filter(Boolean).join(' · '),
+            url: String(p.link || ''),
+            mid: String(p.mid || ''),
+            source: 'weibo',
+            updatedAt: (cfg && cfg._savedAt) || null,
+          }), { headers: cors() });
+        }
+      }
+    } catch (e) { /* 回落人工配置 */ }
     const n = (cfg && cfg.homeNotice) || {};
     const title = String(n.title || '').trim();
     const date = String(n.date || '').trim();

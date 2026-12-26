@@ -37,6 +37,10 @@ export async function onRequest(context) {
     link: p.link,
     targetTime: p.targetTime || 0,
     targetLabel: p.targetLabel || '',
+    label: p.label || '',
+    passBox: p.passBox || '',
+    passCategory: p.passCategory || '',
+    isHomeNotice: !!p.isHomeNotice,
   }));
   return new Response(JSON.stringify({
     ok: true,

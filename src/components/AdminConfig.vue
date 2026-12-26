@@ -344,6 +344,7 @@
                   <div class="wb-post-head">
                     <span v-if="p.isTop" class="wb-tag wb-tag-top">置顶</span>
                     <span v-if="p.isNew" class="wb-tag wb-tag-new">上新</span>
+                    <span v-if="p.isHomeNotice" class="wb-tag wb-tag-home">首页近期消息</span>
                     <span v-if="p.targetLabel" class="wb-target">时间点 {{ p.targetLabel }}</span>
                     <span class="wb-push-flags">
                       提醒：
@@ -351,6 +352,44 @@
                       <span :class="p.notified && p.notified.on ? 'wb-ok' : 'wb-dim'">到点</span> /
                       <span :class="p.notified && p.notified.after ? 'wb-ok' : 'wb-dim'">后12h</span>
                     </span>
+                  </div>
+                  <!-- 人工标注：提炼标题 / 首页近期消息开关（唯一）/ 通行证盒号与消息类别（详情页气泡） -->
+                  <div class="wb-edit-row">
+                    <div class="wb-edit-field wb-edit-grow">
+                      <span class="wb-edit-label">人工提炼</span>
+                      <input class="form-input wb-input" v-model="p.label" placeholder="如 CP33场贩（列表卡片 / 首页消息标题）" />
+                    </div>
+                    <div class="wb-edit-field">
+                      <span class="wb-edit-label">通行证盒号</span>
+                      <select class="form-input wb-input" v-model="p.passBox">
+                        <option value="">不关联</option>
+                        <option v-for="b in (weibo.boxes || [])" :key="b" :value="b">{{ b }}</option>
+                        <option v-if="p.passBox && (weibo.boxes || []).indexOf(p.passBox) === -1" :value="p.passBox">{{ p.passBox }}</option>
+                      </select>
+                    </div>
+                    <div class="wb-edit-field">
+                      <span class="wb-edit-label">消息类别</span>
+                      <select class="form-input wb-input" v-model="p._cat">
+                        <option value="">不选</option>
+                        <option value="上新">上新</option>
+                        <option value="复刻">复刻</option>
+                        <option value="场贩">场贩</option>
+                        <option value="其他">其他</option>
+                      </select>
+                    </div>
+                    <div class="wb-edit-field" v-if="p._cat === '其他'">
+                      <span class="wb-edit-label">其他（填写）</span>
+                      <input class="form-input wb-input" v-model="p._catOther" placeholder="如 联动 / 直播" />
+                    </div>
+                  </div>
+                  <div class="wb-edit-actions">
+                    <button class="btn btn-secondary btn-sm" type="button" @click="saveWeiboPost(p)" :disabled="weiboPostSaving === p.mid">
+                      {{ weiboPostSaving === p.mid ? '保存中...' : '保存标注' }}
+                    </button>
+                    <button class="btn btn-sm" :class="p.isHomeNotice ? 'btn-primary' : 'btn-secondary'" type="button" @click="toggleWeiboHomeNotice(p)" :disabled="weiboPostSaving === p.mid">
+                      {{ p.isHomeNotice ? '✓ 已设为首页近期消息（点击取消）' : '设为首页近期消息' }}
+                    </button>
+                    <span class="wb-dim">盒号 / 类别会以气泡显示在客户端「博文详情」顶部；首页近期消息同时只允许一条</span>
                   </div>
                   <div class="wb-post-body">{{ p.text }}</div>
                   <div v-if="p.pics && p.pics.length" class="wb-pics">
@@ -470,6 +509,7 @@ export default {
       weiboErr: '',
       weiboTicking: false,
       weiboTickMsg: '',
+      weiboPostSaving: '',
     }
   },
   computed: {
@@ -787,7 +827,7 @@ export default {
       this.weiboErr = ''
       try {
         const { data } = await axios.get('/api/admin/weibo')
-        if (data && data.success) this.weibo = data
+        if (data && data.success) this.weibo = this.normalizeWeibo(data)
         else this.weiboErr = (data && data.error) || '读取微博存档失败'
       } catch (e) {
         this.weiboErr = (e.response && e.response.data && e.response.data.error) || e.message
@@ -814,6 +854,62 @@ export default {
       } finally {
         this.weiboTicking = false
       }
+    },
+    normalizeWeibo(data) {
+      const d = data || {}
+      ;(d.posts || []).forEach((p) => {
+        const cat = String(p.passCategory || '')
+        if (!cat) {
+          p._cat = ''
+          p._catOther = ''
+        } else if (cat === '上新' || cat === '复刻' || cat === '场贩') {
+          p._cat = cat
+          p._catOther = ''
+        } else if (cat === '其他') {
+          p._cat = '其他'
+          p._catOther = ''
+        } else if (cat.indexOf('其他') === 0) {
+          p._cat = '其他'
+          p._catOther = cat.replace(/^其他\s*[:：]?\s*/, '')
+        } else {
+          p._cat = '其他'
+          p._catOther = cat
+        }
+      })
+      return d
+    },
+    async saveWeiboPost(p, extra) {
+      if (!p || !p.mid || this.weiboPostSaving) return
+      const cat = p._cat === '其他'
+        ? ('其他' + (String(p._catOther || '').trim() ? '：' + String(p._catOther).trim() : ''))
+        : String(p._cat || '')
+      const payload = {
+        action: 'updatePost',
+        mid: p.mid,
+        label: String(p.label || '').trim(),
+        passBox: String(p.passBox || '').trim(),
+        passCategory: cat,
+      }
+      if (extra && typeof extra.isHomeNotice === 'boolean') payload.isHomeNotice = extra.isHomeNotice
+      this.weiboPostSaving = p.mid
+      this.weiboErr = ''
+      try {
+        const { data } = await axios.post('/api/admin/weibo', payload)
+        if (data && data.success) {
+          this.weiboTickMsg = payload.isHomeNotice === false ? '已取消首页近期消息' : (payload.isHomeNotice === true ? '已设为首页近期消息' : '已保存博文标注')
+          await this.loadWeibo()
+          setTimeout(() => { this.weiboTickMsg = '' }, 4000)
+        } else {
+          this.weiboErr = (data && data.error) || '保存博文标注失败'
+        }
+      } catch (e) {
+        this.weiboErr = (e.response && e.response.data && e.response.data.error) || e.message
+      } finally {
+        this.weiboPostSaving = ''
+      }
+    },
+    toggleWeiboHomeNotice(p) {
+      this.saveWeiboPost(p, { isHomeNotice: !p.isHomeNotice })
     },
     weiboClearText(c) {
       const exp = Number(c && c.expiresAt) || ((Number(c && c.lastSeenAt) || 0) + 60 * 24 * 3600 * 1000)
@@ -1241,4 +1337,14 @@ export default {
 }
 .wb-post-foot a { color: #2563eb; text-decoration: none; }
 
+
+/* ===== 微博博文人工标注 ===== */
+.wb-tag-home { background: #e8f5e9; color: #2e7d32; }
+.wb-edit-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 8px; align-items: flex-end; }
+.wb-edit-field { display: flex; flex-direction: column; gap: 4px; min-width: 120px; }
+.wb-edit-grow { flex: 1 1 220px; }
+.wb-edit-label { font-size: 12px; color: #7a808a; }
+.wb-input { height: 34px; padding: 4px 10px; font-size: 13px; }
+.wb-edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
+.btn-sm { height: 32px; padding: 0 14px; font-size: 13px; border-radius: 8px; }
 </style>

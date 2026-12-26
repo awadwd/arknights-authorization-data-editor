@@ -192,8 +192,82 @@ function findBox(boxes, boxId, altName) {
   return { box: null, matchedBy: null, hint: '' };
 }
 
+// 条码取值归一：数组或逗号/空白分隔字符串 -> 去重后的字符串数组
+function parseBarcodeList(v) {
+  const arr = Array.isArray(v) ? v : String(v == null ? '' : v).split(/[,，;；\s]+/);
+  const out = [];
+  for (const x of arr) {
+    const code = String(x == null ? '' : x).trim();
+    if (code && out.indexOf(code) === -1) out.push(code);
+  }
+  return out;
+}
+
+// 库里该盒已有的全部条码（barcodes 数组 + barcode 单值，去重）
+function existingBarcodes(box) {
+  const out = [];
+  const push = (v) => {
+    const code = String(v == null ? '' : v).trim();
+    if (code && out.indexOf(code) === -1) out.push(code);
+  };
+  if (box && Array.isArray(box.barcodes)) box.barcodes.forEach(push);
+  if (box && box.barcode) push(box.barcode);
+  return out;
+}
+
+// EAN-13 规则：13 位纯数字且校验位正确（与数据仓现有条码一致）
+function isValidEan13(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!/^\d{13}$/.test(s)) return false;
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += (s.charCodeAt(i) - 48) * (i % 2 === 0 ? 1 : 3);
+  return ((10 - (sum % 10)) % 10) === (s.charCodeAt(12) - 48);
+}
+
+// 这个条码是否已经被别的盒占用（返回盒号，没有则返回 ''）
+function barcodeOwner(boxes, selfBoxId, code) {
+  if (!Array.isArray(boxes)) return '';
+  for (const b of boxes) {
+    if (!b || String(b.Box_id) === String(selfBoxId)) continue;
+    const list = existingBarcodes(b);
+    if (list.indexOf(code) > -1) return String(b.Box_id || '');
+  }
+  return '';
+}
+
+// 条码只增不改 + 只接受规则内且未被其它盒占用的新条码：
+// 客户端提交的条码永远不能删掉/替换库里已经存在的条码，非法/重复条码直接丢弃。
+function mergeBarcodesAddOnly(box, modify, allBoxes) {
+  const hasList = Object.prototype.hasOwnProperty.call(modify, 'barcodes');
+  const hasOne = Object.prototype.hasOwnProperty.call(modify, 'barcode');
+  if (!hasList && !hasOne) return { touched: false, added: [], invalid: [], duplicates: [] };
+  const cur = existingBarcodes(box);
+  const incoming = [];
+  if (hasList) parseBarcodeList(modify.barcodes).forEach((c) => { if (incoming.indexOf(c) === -1) incoming.push(c); });
+  if (hasOne) parseBarcodeList(modify.barcode).forEach((c) => { if (incoming.indexOf(c) === -1) incoming.push(c); });
+  const invalid = [];
+  const duplicates = [];
+  const valid = [];
+  for (const c of incoming) {
+    if (!isValidEan13(c)) { invalid.push(c); continue; }
+    const owner = barcodeOwner(allBoxes, box && box.Box_id, c);
+    if (owner) { duplicates.push({ code: c, boxId: owner }); continue; }
+    valid.push(c);
+  }
+  const added = valid.filter((c) => cur.indexOf(c) === -1);
+  // 不论有没有新增，都不允许用提交值覆盖 barcodes / barcode
+  delete modify.barcodes;
+  delete modify.barcode;
+  if (added.length) {
+    modify.barcodes = cur.concat(added);
+    // 单值 barcode 保持库里原值；库里原本没有才用并集里的第一个补上
+    if (!box.barcode) modify.barcode = modify.barcodes[0];
+  }
+  return { touched: true, added, invalid, duplicates };
+}
+
 // 反馈没带结构化改动时，从说明里推导（目前只推导条码，别的字段不猜）
-function deriveModify(feedback, box, parsed) {
+function deriveModify(feedback, box, parsed, allBoxes) {
   const modify = Object.assign({}, (feedback && feedback.modifyData) || {});
   const notes = [];
   let alreadyExists = false;
@@ -208,15 +282,32 @@ function deriveModify(feedback, box, parsed) {
   }
 
   if (!Object.keys(modify).length && parsed.codes.length) {
-    const cur = Array.isArray(box.barcodes) ? box.barcodes.map(String) : [];
+    const cur = existingBarcodes(box);
     const add = parsed.codes.filter((c) => cur.indexOf(c) === -1);
     if (add.length) {
       modify.barcodes = cur.concat(add);
       if (!box.barcode) modify.barcode = modify.barcodes[0];
-      notes.push(`说明里解析到条码 ${add.join('、')}，已并入该盒（原有 ${cur.length} 个）`);
     } else {
       notes.push(`说明里的条码 ${parsed.codes.join('、')} 库里已经有了`);
       alreadyExists = true;
+    }
+  }
+
+  // 无论条码来自结构化修改项还是说明解析，统一走「只增不改」：绝不覆盖/删除原有条码
+  const beforeBarcodes = existingBarcodes(box);
+  const bres = mergeBarcodesAddOnly(box, modify, allBoxes);
+  if (bres.touched) {
+    if (bres.invalid && bres.invalid.length) {
+      notes.push(`已丢弃不符合条码规则（13 位 EAN-13）的条码：${bres.invalid.join('、')}`);
+    }
+    if (bres.duplicates && bres.duplicates.length) {
+      notes.push(`已丢弃已被其它盒占用的条码：${bres.duplicates.map(d => `${d.code}（${d.boxId}）`).join('、')}`);
+    }
+    if (bres.added.length) {
+      notes.push(`条码只增不改：新增 ${bres.added.join('、')} 已并入，原有 ${beforeBarcodes.length} 个条码保持不变`);
+    } else {
+      notes.push('提交的条码库里已经存在或不可用；条码只增不改，原有条码不会被覆盖或删除');
+      if (!Object.keys(modify).length) alreadyExists = true;
     }
   }
   return { modify, notes, alreadyExists };
@@ -282,7 +373,7 @@ export async function onRequestPost(context) {
   }
   const box = found.box;
 
-  const derived = deriveModify(feedback, box, parsed);
+  const derived = deriveModify(feedback, box, parsed, boxes);
   const modify = derived.modify;
   const keys = Object.keys(modify);
   if (!keys.length) {

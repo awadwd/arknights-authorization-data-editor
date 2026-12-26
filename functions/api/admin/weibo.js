@@ -9,6 +9,7 @@ import { tickWeiboPush } from '../_lib/weiboPush.js';
 import { getAppConfig } from '../_lib/appConfig.js';
 import { collectTokenStatus } from '../_lib/collectAuth.js';
 import { resolvePushToken } from '../_lib/pushplus.js';
+import { loadBoxData } from '../_lib/boxData.js';
 
 function cors() {
   return {
@@ -28,6 +29,35 @@ async function requireOwner(context) {
 
 function json(data, status) {
   return new Response(JSON.stringify(data), { status: status || 200, headers: cors() });
+}
+
+function serializePost(p) {
+  return {
+    mid: p.mid,
+    mblogid: p.mblogid || '',
+    text: p.text || '',
+    pics: p.pics || [],
+    createdAt: p.createdAt || 0,
+    isTop: !!p.isTop,
+    isNew: !!p.isNew,
+    manual: !!p.manual,
+    noticeRef: !!p.noticeRef,
+    link: p.link || '',
+    targetTime: p.targetTime || 0,
+    targetLabel: p.targetLabel || '',
+    // 人工标注：提炼标题 / 首页近期消息 / 通行证盒号与消息类别
+    label: p.label || '',
+    isHomeNotice: !!p.isHomeNotice,
+    passBox: p.passBox || '',
+    passCategory: p.passCategory || '',
+    notified: { pre: false, on: false, after: false, ...(p.notified || {}) },
+    firstSeenAt: p.firstSeenAt || 0,
+    lastSeenAt: p.lastSeenAt || 0,
+  };
+}
+
+function cleanText(v, max) {
+  return String(v == null ? '' : v).trim().slice(0, max || 40);
 }
 
 export async function onRequest(context) {
@@ -58,21 +88,14 @@ export async function onRequest(context) {
       lastSeenAt: c.lastSeenAt || 0,
       expiresAt: (Number(c.lastSeenAt) || Number(c.firstSeenAt) || 0) + CAROUSEL_TTL_MS,
     }));
-    const posts = store.posts.map((p) => ({
-      mid: p.mid,
-      mblogid: p.mblogid || '',
-      text: p.text || '',
-      pics: p.pics || [],
-      createdAt: p.createdAt || 0,
-      isTop: !!p.isTop,
-      isNew: !!p.isNew,
-      link: p.link || '',
-      targetTime: p.targetTime || 0,
-      targetLabel: p.targetLabel || '',
-      notified: { pre: false, on: false, after: false, ...(p.notified || {}) },
-      firstSeenAt: p.firstSeenAt || 0,
-      lastSeenAt: p.lastSeenAt || 0,
-    }));
+    const posts = store.posts.map(serializePost);
+
+    // 盒号下拉：直接复用数据仓的 Box_Id.json（失败不影响微博面板其余部分）
+    let boxes = [];
+    try {
+      const bd = await loadBoxData();
+      if (bd && bd.records) boxes = Object.keys(bd.records);
+    } catch (e) { boxes = []; }
 
     return json({
       success: true,
@@ -80,6 +103,7 @@ export async function onRequest(context) {
       updatedAt: store.updatedAt || 0,
       carousel,
       posts,
+      boxes,
       collectToken: cfg ? collectTokenStatus(cfg) : { set: false, hint: '', updatedAt: null },
       pushConfigured,
       scriptUrl: new URL('/weibo.user.js', new URL(request.url).origin).toString(),
@@ -90,6 +114,31 @@ export async function onRequest(context) {
     let body = {};
     try { body = await request.json(); } catch (e) { body = {}; }
     const action = String((body && body.action) || 'tick');
+
+    if (action === 'updatePost') {
+      const mid = cleanText(body.mid, 64);
+      if (!mid) return json({ success: false, error: 'mid required' }, 400);
+      const store = await readWeibo(env);
+      const idx = store.posts.findIndex((p) => p && String(p.mid) === mid);
+      if (idx < 0) return json({ success: false, error: 'post not found' }, 404);
+      const p = store.posts[idx];
+      if (Object.prototype.hasOwnProperty.call(body, 'label')) p.label = cleanText(body.label, 40);
+      if (Object.prototype.hasOwnProperty.call(body, 'passBox')) p.passBox = cleanText(body.passBox, 40);
+      if (Object.prototype.hasOwnProperty.call(body, 'passCategory')) p.passCategory = cleanText(body.passCategory, 40);
+      if (Object.prototype.hasOwnProperty.call(body, 'isHomeNotice')) {
+        const flag = !!body.isHomeNotice;
+        if (flag) {
+          // 只允许存在一个「首页近期消息」博文：设置新的会取消其它博文上的标记
+          store.posts.forEach((x) => { if (x) x.isHomeNotice = String(x.mid) === mid; });
+        } else {
+          p.isHomeNotice = false;
+        }
+      }
+      store.updatedAt = now;
+      await writeWeibo(env, store);
+      return json({ success: true, post: serializePost(p), posts: store.posts.map(serializePost) });
+    }
+
     if (action !== 'tick') return json({ success: false, error: 'unknown action: ' + action }, 400);
     const result = await tickWeiboPush(env, now, { force: true });
     return json({ success: true, result });

@@ -6,7 +6,7 @@
 
 import { getAppConfig } from '../_lib/appConfig.js';
 import { verifyCollectToken } from '../_lib/collectAuth.js';
-import { mergeWeibo } from '../_lib/weiboStore.js';
+import { mergeWeibo, readWeibo } from '../_lib/weiboStore.js';
 
 /** 后台「首页消息」跳转链接里的博文代码（mblogid）；没配/没开则空串 */
 async function noticePostCode(env) {
@@ -15,8 +15,15 @@ async function noticePostCode(env) {
     const n = (c && c.homeNotice) || {};
     if (!n.enabled) return '';
     const m = String(n.url || '').match(/weibo\.com\/(?:\d+|u\/\d+)\/([A-Za-z0-9]+)/);
-    return m ? m[1] : '';
-  } catch (e) { return ''; }
+    if (m) return m[1];
+  } catch (e) { /* ignore */ }
+  // 后台把某条博文设为「首页近期消息」后，即使不是置顶/上新也要留住它
+  try {
+    const st = await readWeibo(env);
+    const hit = (st.posts || []).find((p) => p && p.isHomeNotice);
+    if (hit) return String(hit.mblogid || hit.mid || '');
+  } catch (e) { /* ignore */ }
+  return '';
 }
 import { tickWeiboPush } from '../_lib/weiboPush.js';
 

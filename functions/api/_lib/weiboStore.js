@@ -49,9 +49,9 @@ function cleanPics(v) {
   return out.slice(0, 24);
 }
 
-/** 只有置顶 / 【上新】 / 手动添加 / 首页消息链接指向的博文才入库（其余日常博文直接丢弃） */
+/** 只有置顶 / 【上新】 / 手动添加 / 首页消息链接指向 / 被设为首页近期消息的博文才入库（其余日常博文直接丢弃） */
 export function keepPost(p) {
-  return !!(p && (p.isTop || p.isNew || p.manual || p.noticeRef));
+  return !!(p && (p.isTop || p.isNew || p.manual || p.noticeRef || p.isHomeNotice));
 }
 
 /** 清理过期数据（就地修改并返回是否有变更） */
@@ -74,8 +74,8 @@ export function pruneWeibo(data, nowMs) {
   });
   // 置顶 / 带未来时间点 / 新博文优先，其余按时间倒序，截断
   posts.sort((a, b) => {
-    const fa = (b.targetTime && b.targetTime > now) || b.isTop ? 1 : 0;
-    const fb = (a.targetTime && a.targetTime > now) || a.isTop ? 1 : 0;
+    const fa = (a.isHomeNotice ? 4 : 0) + ((a.targetTime && a.targetTime > now) || a.isTop ? 2 : 0);
+    const fb = (b.isHomeNotice ? 4 : 0) + ((b.targetTime && b.targetTime > now) || b.isTop ? 2 : 0);
     if (fa !== fb) return fb - fa;
     return (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
   });
