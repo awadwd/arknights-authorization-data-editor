@@ -10,7 +10,8 @@ const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
-  'Cache-Control': 'public, max-age=60',
+  // 后台会随时修改博文的人工标注（提炼标题 / 关联通行证 / 首页近期消息），不能给长缓存
+  'Cache-Control': 'no-store',
 };
 
 export async function onRequest(context) {
