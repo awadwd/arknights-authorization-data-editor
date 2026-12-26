@@ -8,7 +8,7 @@
 //   { ok, enabled, title, date, sub, url, updatedAt }
 
 import { getAppConfig } from '../_lib/appConfig.js';
-import { readWeibo } from '../_lib/weiboStore.js';
+import { readWeibo, normalizePassLinks } from '../_lib/weiboStore.js';
 
 function cors() {
   return {
@@ -61,7 +61,7 @@ export async function onRequestGet(context) {
             enabled: true,
             title,
             date,
-            sub: [p.passBox, p.passCategory].filter(Boolean).join(' · '),
+            sub: normalizePassLinks(p).map((l) => [l.box, l.category].filter(Boolean).join(' ')).filter(Boolean).join(' · '),
             url: String(p.link || ''),
             mid: String(p.mid || ''),
             source: 'weibo',

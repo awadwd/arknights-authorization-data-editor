@@ -2,7 +2,7 @@
 // 下发服务端保存的微博主图（轮播）+ 博文快照；客户端优先用这份，超时/失败再回退直链。
 // 顺带触发一次推送检查（5 分钟节流，失败不影响响应）。
 
-import { readWeibo, pruneWeibo, writeWeibo } from '../_lib/weiboStore.js';
+import { readWeibo, pruneWeibo, writeWeibo, normalizePassLinks } from '../_lib/weiboStore.js';
 import { tickWeiboPush } from '../_lib/weiboPush.js';
 
 const CORS = {
@@ -26,22 +26,27 @@ export async function onRequest(context) {
 
   try { await tickWeiboPush(env, now); } catch (e) { /* 推送失败绝不影响数据下发 */ }
 
-  const posts = store.posts.map((p) => ({
-    mid: p.mid,
-    mblogid: p.mblogid || '',
-    text: p.text,
-    pics: p.pics || [],
-    createdAt: p.createdAt,
-    isTop: !!p.isTop,
-    isNew: !!p.isNew,
-    link: p.link,
-    targetTime: p.targetTime || 0,
-    targetLabel: p.targetLabel || '',
-    label: p.label || '',
-    passBox: p.passBox || '',
-    passCategory: p.passCategory || '',
-    isHomeNotice: !!p.isHomeNotice,
-  }));
+  const posts = store.posts.map((p) => {
+    const passLinks = normalizePassLinks(p);
+    const first = passLinks[0] || { box: '', category: '' };
+    return {
+      mid: p.mid,
+      mblogid: p.mblogid || '',
+      text: p.text,
+      pics: p.pics || [],
+      createdAt: p.createdAt,
+      isTop: !!p.isTop,
+      isNew: !!p.isNew,
+      link: p.link,
+      targetTime: p.targetTime || 0,
+      targetLabel: p.targetLabel || '',
+      label: p.label || '',
+      passLinks,
+      passBox: first.box || '',
+      passCategory: first.category || '',
+      isHomeNotice: !!p.isHomeNotice,
+    };
+  });
   return new Response(JSON.stringify({
     ok: true,
     updatedAt: store.updatedAt,

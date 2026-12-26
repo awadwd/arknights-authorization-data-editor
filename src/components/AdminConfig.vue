@@ -353,33 +353,42 @@
                       <span :class="p.notified && p.notified.after ? 'wb-ok' : 'wb-dim'">后12h</span>
                     </span>
                   </div>
-                  <!-- 人工标注：提炼标题 / 首页近期消息开关（唯一）/ 通行证盒号与消息类别（详情页气泡） -->
+                  <!-- 人工标注：提炼标题 / 关联通行证（可无限添加多条，每条盒号+消息类别） -->
                   <div class="wb-edit-row">
                     <div class="wb-edit-field wb-edit-grow">
                       <span class="wb-edit-label">人工提炼</span>
                       <input class="form-input wb-input" v-model="p.label" placeholder="如 CP33场贩（列表卡片 / 首页消息标题）" />
                     </div>
-                    <div class="wb-edit-field">
-                      <span class="wb-edit-label">通行证盒号</span>
-                      <select class="form-input wb-input" v-model="p.passBox">
-                        <option value="">不关联</option>
-                        <option v-for="b in (weibo.boxes || [])" :key="b" :value="b">{{ b }}</option>
-                        <option v-if="p.passBox && (weibo.boxes || []).indexOf(p.passBox) === -1" :value="p.passBox">{{ p.passBox }}</option>
-                      </select>
+                  </div>
+                  <div class="wb-links">
+                    <div class="wb-link-row" v-for="(lk, li) in (p._links || [])" :key="li">
+                      <div class="wb-edit-field">
+                        <span class="wb-edit-label">通行证盒号 {{ li + 1 }}</span>
+                        <select class="form-input wb-input" v-model="lk.box">
+                          <option value="">不关联</option>
+                          <option v-for="b in (weibo.boxes || [])" :key="b" :value="b">{{ b }}</option>
+                          <option v-if="lk.box && (weibo.boxes || []).indexOf(lk.box) === -1" :value="lk.box">{{ lk.box }}</option>
+                        </select>
+                      </div>
+                      <div class="wb-edit-field">
+                        <span class="wb-edit-label">消息类别</span>
+                        <select class="form-input wb-input" v-model="lk.cat">
+                          <option value="">不选</option>
+                          <option value="上新">上新</option>
+                          <option value="复刻">复刻</option>
+                          <option value="场贩">场贩</option>
+                          <option value="其他">其他</option>
+                        </select>
+                      </div>
+                      <div class="wb-edit-field" v-if="lk.cat === '其他'">
+                        <span class="wb-edit-label">其他（填写）</span>
+                        <input class="form-input wb-input" v-model="lk.catOther" placeholder="如 联动 / 直播" />
+                      </div>
+                      <button class="btn btn-secondary btn-sm" type="button" @click="removeWeiboLink(p, li)">删除</button>
                     </div>
-                    <div class="wb-edit-field">
-                      <span class="wb-edit-label">消息类别</span>
-                      <select class="form-input wb-input" v-model="p._cat">
-                        <option value="">不选</option>
-                        <option value="上新">上新</option>
-                        <option value="复刻">复刻</option>
-                        <option value="场贩">场贩</option>
-                        <option value="其他">其他</option>
-                      </select>
-                    </div>
-                    <div class="wb-edit-field" v-if="p._cat === '其他'">
-                      <span class="wb-edit-label">其他（填写）</span>
-                      <input class="form-input wb-input" v-model="p._catOther" placeholder="如 联动 / 直播" />
+                    <div class="wb-links-foot">
+                      <button class="btn btn-secondary btn-sm" type="button" @click="addWeiboLink(p)">＋ 添加关联通行证</button>
+                      <span class="wb-dim">关联通行证可以无限添加多条；客户端「博文详情」顶部会逐条显示为气泡，点击盒号可查看该盒详细信息</span>
                     </div>
                   </div>
                   <div class="wb-edit-actions">
@@ -389,7 +398,7 @@
                     <button class="btn btn-sm" :class="p.isHomeNotice ? 'btn-primary' : 'btn-secondary'" type="button" @click="toggleWeiboHomeNotice(p)" :disabled="weiboPostSaving === p.mid">
                       {{ p.isHomeNotice ? '✓ 已设为首页近期消息（点击取消）' : '设为首页近期消息' }}
                     </button>
-                    <span class="wb-dim">盒号 / 类别会以气泡显示在客户端「博文详情」顶部；首页近期消息同时只允许一条</span>
+                    <span class="wb-dim">首页近期消息同时只允许一条</span>
                   </div>
                   <div class="wb-post-body">{{ p.text }}</div>
                   <div v-if="p.pics && p.pics.length" class="wb-pics">
@@ -858,37 +867,57 @@ export default {
     normalizeWeibo(data) {
       const d = data || {}
       ;(d.posts || []).forEach((p) => {
-        const cat = String(p.passCategory || '')
-        if (!cat) {
-          p._cat = ''
-          p._catOther = ''
-        } else if (cat === '上新' || cat === '复刻' || cat === '场贩') {
-          p._cat = cat
-          p._catOther = ''
-        } else if (cat === '其他') {
-          p._cat = '其他'
-          p._catOther = ''
-        } else if (cat.indexOf('其他') === 0) {
-          p._cat = '其他'
-          p._catOther = cat.replace(/^其他\s*[:：]?\s*/, '')
-        } else {
-          p._cat = '其他'
-          p._catOther = cat
-        }
+        const links = []
+        const rawLinks = Array.isArray(p.passLinks)
+          ? p.passLinks
+          : ((p.passBox || p.passCategory) ? [{ box: p.passBox || '', category: p.passCategory || '' }] : [])
+        rawLinks.forEach((it) => {
+          const box = String((it && it.box) || '').trim()
+          const cat = String((it && it.category) || '').trim()
+          let _cat = ''
+          let _catOther = ''
+          if (!cat) {
+            _cat = ''
+          } else if (cat === '上新' || cat === '复刻' || cat === '场贩') {
+            _cat = cat
+          } else if (cat.indexOf('其他') === 0) {
+            _cat = '其他'
+            _catOther = cat.replace(/^其他\s*[:：]?\s*/, '')
+          } else {
+            _cat = '其他'
+            _catOther = cat
+          }
+          if (!box && !cat) return
+          links.push({ box, cat: _cat, catOther: _catOther })
+        })
+        p._links = links
       })
       return d
     },
+    addWeiboLink(p) {
+      if (!p) return
+      if (!Array.isArray(p._links)) p._links = []
+      p._links.push({ box: '', cat: '', catOther: '' })
+    },
+    removeWeiboLink(p, idx) {
+      if (!p || !Array.isArray(p._links)) return
+      p._links.splice(idx, 1)
+    },
     async saveWeiboPost(p, extra) {
       if (!p || !p.mid || this.weiboPostSaving) return
-      const cat = p._cat === '其他'
-        ? ('其他' + (String(p._catOther || '').trim() ? '：' + String(p._catOther).trim() : ''))
-        : String(p._cat || '')
+      const passLinks = (Array.isArray(p._links) ? p._links : []).map((lk) => {
+        const cat = lk.cat === '其他'
+          ? ('其他' + (String(lk.catOther || '').trim() ? '：' + String(lk.catOther).trim() : ''))
+          : String(lk.cat || '')
+        return { box: String(lk.box || '').trim(), category: cat }
+      }).filter((lk) => lk.box || lk.category)
       const payload = {
         action: 'updatePost',
         mid: p.mid,
         label: String(p.label || '').trim(),
-        passBox: String(p.passBox || '').trim(),
-        passCategory: cat,
+        passLinks,
+        passBox: passLinks[0] ? passLinks[0].box : '',
+        passCategory: passLinks[0] ? passLinks[0].category : '',
       }
       if (extra && typeof extra.isHomeNotice === 'boolean') payload.isHomeNotice = extra.isHomeNotice
       this.weiboPostSaving = p.mid
@@ -1346,5 +1375,8 @@ export default {
 .wb-edit-label { font-size: 12px; color: #7a808a; }
 .wb-input { height: 34px; padding: 4px 10px; font-size: 13px; }
 .wb-edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
+.wb-links { margin: 6px 0 8px; }
+.wb-link-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 6px; }
+.wb-links-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .btn-sm { height: 32px; padding: 0 14px; font-size: 13px; border-radius: 8px; }
 </style>

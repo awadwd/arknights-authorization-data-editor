@@ -4,7 +4,7 @@
 // 只读 + 触发推送，不接受任意写入（采集仍只走 X-Collect-Token 的 /api/weibo/ingest）。
 
 import { verifyRequest } from '../_lib/auth.js';
-import { readWeibo, pruneWeibo, writeWeibo, CAROUSEL_TTL_MS } from '../_lib/weiboStore.js';
+import { readWeibo, pruneWeibo, writeWeibo, CAROUSEL_TTL_MS, cleanPassLinks, normalizePassLinks } from '../_lib/weiboStore.js';
 import { tickWeiboPush } from '../_lib/weiboPush.js';
 import { getAppConfig } from '../_lib/appConfig.js';
 import { collectTokenStatus } from '../_lib/collectAuth.js';
@@ -32,6 +32,8 @@ function json(data, status) {
 }
 
 function serializePost(p) {
+  const passLinks = normalizePassLinks(p);
+  const first = passLinks[0] || { box: '', category: '' };
   return {
     mid: p.mid,
     mblogid: p.mblogid || '',
@@ -45,11 +47,13 @@ function serializePost(p) {
     link: p.link || '',
     targetTime: p.targetTime || 0,
     targetLabel: p.targetLabel || '',
-    // 人工标注：提炼标题 / 首页近期消息 / 通行证盒号与消息类别
+    // 人工标注：提炼标题 / 首页近期消息 / 关联通行证（可多条）
     label: p.label || '',
     isHomeNotice: !!p.isHomeNotice,
-    passBox: p.passBox || '',
-    passCategory: p.passCategory || '',
+    passLinks,
+    // 旧字段保留（仅第一条），兼容老版本客户端
+    passBox: first.box || '',
+    passCategory: first.category || '',
     notified: { pre: false, on: false, after: false, ...(p.notified || {}) },
     firstSeenAt: p.firstSeenAt || 0,
     lastSeenAt: p.lastSeenAt || 0,
@@ -123,8 +127,20 @@ export async function onRequest(context) {
       if (idx < 0) return json({ success: false, error: 'post not found' }, 404);
       const p = store.posts[idx];
       if (Object.prototype.hasOwnProperty.call(body, 'label')) p.label = cleanText(body.label, 40);
-      if (Object.prototype.hasOwnProperty.call(body, 'passBox')) p.passBox = cleanText(body.passBox, 40);
-      if (Object.prototype.hasOwnProperty.call(body, 'passCategory')) p.passCategory = cleanText(body.passCategory, 40);
+      if (Object.prototype.hasOwnProperty.call(body, 'passLinks')) {
+        // 多盒关联：只增删由后台显式提交整个数组，这里整体覆盖
+        p.passLinks = cleanPassLinks(body.passLinks);
+      } else if (Object.prototype.hasOwnProperty.call(body, 'passBox') || Object.prototype.hasOwnProperty.call(body, 'passCategory')) {
+        // 兼容旧调用：单值改动时同步成单条 passLinks
+        if (Object.prototype.hasOwnProperty.call(body, 'passBox')) p.passBox = cleanText(body.passBox, 40);
+        if (Object.prototype.hasOwnProperty.call(body, 'passCategory')) p.passCategory = cleanText(body.passCategory, 60);
+        const legacy = (p.passBox || p.passCategory) ? [{ box: p.passBox || '', category: p.passCategory || '' }] : [];
+        p.passLinks = legacy;
+      }
+      const links = normalizePassLinks(p);
+      p.passLinks = links;
+      p.passBox = links[0] ? links[0].box : '';
+      p.passCategory = links[0] ? links[0].category : '';
       if (Object.prototype.hasOwnProperty.call(body, 'isHomeNotice')) {
         const flag = !!body.isHomeNotice;
         if (flag) {

@@ -54,6 +54,40 @@ export function keepPost(p) {
   return !!(p && (p.isTop || p.isNew || p.manual || p.noticeRef || p.isHomeNotice));
 }
 
+// 后台人工标注的「关联通行证」：一条博文可以关联多个盒号 / 消息类别（数组，不限条数，仅做安全上限）。
+// 旧数据只有单值 passBox / passCategory，这里统一归一成 [{ box, category }]。
+export const MAX_PASS_LINKS = 50;
+
+function cleanLinkText(v, max) {
+  return str(v).slice(0, max);
+}
+
+/** 保存时清洗：[{ box, category }]，去掉完全重复项，最多 MAX_PASS_LINKS 条 */
+export function cleanPassLinks(input) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of asArray(input)) {
+    const box = cleanLinkText(raw && (raw.box != null ? raw.box : raw.passBox), 40);
+    const category = cleanLinkText(raw && (raw.category != null ? raw.category : raw.passCategory), 60);
+    if (!box && !category) continue;
+    const key = box + '\u0000' + category;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ box, category });
+    if (out.length >= MAX_PASS_LINKS) break;
+  }
+  return out;
+}
+
+/** 读取时归一：有 passLinks 数组就以它为准（包括空数组），否则回落到旧的单值字段 */
+export function normalizePassLinks(p) {
+  if (p && Array.isArray(p.passLinks)) return cleanPassLinks(p.passLinks);
+  if (p && (str(p.passBox) || str(p.passCategory))) {
+    return [{ box: cleanLinkText(p.passBox, 40), category: cleanLinkText(p.passCategory, 60) }];
+  }
+  return [];
+}
+
 /** 清理过期数据（就地修改并返回是否有变更） */
 export function pruneWeibo(data, nowMs) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
