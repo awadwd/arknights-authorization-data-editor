@@ -33,8 +33,14 @@ export async function onRequest(context) {
 
     if (source === 'gitcode') {
       const redirectUri = `${url.origin}/api/auth/callback`;
-      const clientId = oauth.gitcodeClientId || '94ab054141264207b31c98c85e52d3b8';
-      const clientSecret = env.GITCODE_CLIENT_SECRET || 'e3034cd9fa164589a0f35a3c06b0168f';
+      const clientId = oauth.gitcodeClientId;
+      const clientSecret = env.GITCODE_CLIENT_SECRET;
+
+      if (!clientId || !clientSecret) {
+        return new Response('<h1>授权失败</h1><p>GitCode OAuth credentials not configured (oauth.gitcodeClientId / env.GITCODE_CLIENT_SECRET)</p>', {
+          headers: { 'Content-Type': 'text/html; charset=utf-8' }
+        });
+      }
 
       const tokenRes = await fetch('https://gitcode.com/oauth/token', {
         method: 'POST',
@@ -73,8 +79,8 @@ export async function onRequest(context) {
 
     } else {
       const redirectUri = `${url.origin}/api/auth/callback`;
-      const clientId = oauth.githubClientId || env.GITHUB_CLIENT_ID || 'Ov23liE3h9mVLCbbzdHA';
-      const clientSecret = env.GITHUB_CLIENT_SECRET || 'ea15b10bf3f9e83a842d60542ef913156d3577fb';
+      const clientId = oauth.githubClientId || env.GITHUB_CLIENT_ID;
+      const clientSecret = env.GITHUB_CLIENT_SECRET;
 
       if (!clientId || !clientSecret) {
         return new Response('<h1>授权失败</h1><p>GitHub OAuth credentials not configured (env.GITHUB_CLIENT_ID / env.GITHUB_CLIENT_SECRET)</p>', {
