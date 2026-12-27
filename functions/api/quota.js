@@ -3,12 +3,15 @@
 // 为什么需要它：次数原先只存在 uni storage 里，用户清一次缓存就能刷满，
 // 分享/首胜奖励也能重复领取。这里改成服务端计次，本地只缓存显示值。
 //
-// 身份用的是设备指纹（客户端把 platform+机型+屏幕等哈希成 32 位 hex），
-// 不采集原始机型信息，清缓存不会变，因此「清缓存重置次数」这条路被堵住。
+// 身份（2026-12-27 起）：
+//   · 带了有效的微信登录 token（Authorization: Bearer <token>）→ 按账号计次，
+//     同一微信换手机 / 重装后次数跟着账号走；响应里 account=true，客户端据此给
+//     登录用户更高的每日额度（游乐场 10 次、今日宜挂 3 次）。
+//   · 没登录 / token 失效 → 退回设备指纹（32 位 hex），未登录照旧 3 次 / 2 次。
 //
 // 接口：
-//   GET  /api/quota?dk=<deviceKey>&day=2026-11-01
-//        → { ok, day, game:{used,unlimited,bonus}, daily:{used,unlimited,tasks} }
+//   GET  /api/quota?dk=<deviceKey>&day=2026-11-01   [Authorization: Bearer …]
+//        → { ok, day, account, game:{used,unlimited,bonus}, daily:{used,unlimited,tasks} }
 //   POST /api/quota
 //        body { dk, day?, op, kind?, rid?, n?, tasks? }
 //        op = sync | consume | unlimited | grant | tasks
@@ -17,6 +20,8 @@
 // 复用编辑器项目已有的 AUTH_STORE 绑定，不新增 KV、不产生额外费用。
 // 服务端只做计数，业务规则（基础几次、上限多少）仍在客户端算 —— 目标不是防破解，
 // 而是「清缓存 / 换设备不能重置」。
+
+import { readMpSession, sweepDeletions } from './_lib/mpAuth.js';
 
 const PREFIX = 'quota:';
 const RATE_PREFIX = 'quota_rl:';
@@ -28,7 +33,7 @@ const MAX_GRANT = 2; // bonus 硬上限：分享 +1、首胜 +1，就这两次
 const CORS = {
 	'Access-Control-Allow-Origin': '*',
 	'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-	'Access-Control-Allow-Headers': 'content-type',
+	'Access-Control-Allow-Headers': 'content-type, authorization',
 	'Access-Control-Max-Age': '86400',
 	'Cache-Control': 'no-store'
 };
@@ -44,6 +49,18 @@ function json(body, status = 200) {
 function normalizeDevice(raw) {
 	const dk = String(raw || '').trim().toLowerCase();
 	return /^[a-f0-9]{32}$/.test(dk) ? dk : '';
+}
+
+/**
+ * 决定这次请求计在哪个身份下：登录账号优先，否则退回设备指纹。
+ * @returns {Promise<{key:string, account:boolean}|null>}
+ */
+async function resolveIdentity(env, request, rawDk) {
+	const sess = await readMpSession(env, request);
+	if (sess) return { key: 'u:' + sess.openid, account: true };
+	const dk = normalizeDevice(rawDk);
+	if (dk) return { key: dk, account: false };
+	return null;
 }
 
 /** 日期键 YYYY-MM-DD；拒绝未来日期（防止有人改成 2099 年提前攒次数） */
@@ -99,10 +116,11 @@ function normalizeState(raw, day) {
 	};
 }
 
-function publicState(s) {
+function publicState(s, account) {
 	return {
 		ok: true,
 		day: s.day,
+		account: account === true,
 		game: { used: s.game.used, unlimited: s.game.unlimited, bonus: s.game.bonus },
 		daily: { used: s.daily.used, unlimited: s.daily.unlimited, tasks: s.daily.tasks },
 		at: s.at
@@ -151,21 +169,23 @@ export async function onRequestOptions() {
 export async function onRequestGet(context) {
 	const { request, env } = context;
 	if (!env.AUTH_STORE) return json({ ok: false, error: '次数服务未配置' }, 503);
+	await sweepDeletions(env);
 
 	const url = new URL(request.url);
-	const dk = normalizeDevice(url.searchParams.get('dk'));
-	if (!dk) return json({ ok: false, error: '设备标识格式不对' }, 400);
+	const id = await resolveIdentity(env, request, url.searchParams.get('dk'));
+	if (!id) return json({ ok: false, error: '设备标识格式不对' }, 400);
 	const rawDay = url.searchParams.get('day');
 	const day = normalizeDay(rawDay);
 	if (!day) return json({ ok: false, error: '日期不合法' }, 400);
 
-	const state = await readState(env, PREFIX + dk + ':' + day, day);
-	return json(publicState(state));
+	const state = await readState(env, PREFIX + id.key + ':' + day, day);
+	return json(publicState(state, id.account));
 }
 
 export async function onRequestPost(context) {
 	const { request, env } = context;
 	if (!env.AUTH_STORE) return json({ ok: false, error: '次数服务未配置' }, 503);
+	await sweepDeletions(env);
 
 	let body;
 	try {
@@ -174,8 +194,8 @@ export async function onRequestPost(context) {
 		return json({ ok: false, error: '请求格式不对' }, 400);
 	}
 
-	const dk = normalizeDevice(body.dk);
-	if (!dk) return json({ ok: false, error: '设备标识格式不对' }, 400);
+	const id = await resolveIdentity(env, request, body.dk);
+	if (!id) return json({ ok: false, error: '设备标识格式不对' }, 400);
 	const day = normalizeDay(body.day);
 	if (!day) return json({ ok: false, error: '日期不合法' }, 400);
 
@@ -188,17 +208,17 @@ export async function onRequestPost(context) {
 		return json({ ok: false, error: '今天的请求有点多，明天再来' }, 429);
 	}
 
-	const key = PREFIX + dk + ':' + day;
+	const key = PREFIX + id.key + ':' + day;
 	const state = await readState(env, key, day);
 
 	if (op === 'sync') {
-		return json(publicState(state));
+		return json(publicState(state, id.account));
 	}
 
 	// 幂等：同一个 rid 重复提交（网络重试）只算一次
 	const rid = String(body.rid || '').trim().slice(0, 40);
 	if (rid && state.rid.indexOf(rid) >= 0) {
-		return json(publicState(state));
+		return json(publicState(state, id.account));
 	}
 
 	if (op === 'consume') {
@@ -222,5 +242,5 @@ export async function onRequestPost(context) {
 		if (state.rid.length > MAX_RID) state.rid = state.rid.slice(-MAX_RID);
 	}
 	await writeState(env, key, state);
-	return json(publicState(state));
+	return json(publicState(state, id.account));
 }

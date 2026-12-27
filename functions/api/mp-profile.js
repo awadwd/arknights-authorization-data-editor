@@ -1,31 +1,47 @@
-// 小程序端「微信登录 · 个性化设置云同步」
+// 小程序端「微信登录 · 账号与个性化设置云同步」
 // ---------------------------------------------------------------------------
 // 只给小程序端用：wx.login 拿 code → 服务端调 jscode2session 换 openid →
 // 发一个随机 token。登录后只能读写「自己 openid 名下」的一份个性化设置，
 // 服务端不生成任何可转赠 / 可分享的码，所以不存在 UGC 分享链路。
 //
 // 接口（全部在 /api/mp-profile）：
-//   POST   { action:'login', code }              → { ok, token, uid, days }
+//   POST   { action:'login', code }              → { ok, token, uid, days, deleteAt }
 //   POST   { action:'logout' }  (Bearer token)   → { ok }
-//   GET                          (Bearer token)   → { ok, uid, has, p, at }
-//   POST   { p }                 (Bearer token)   → { ok, at }
-//   DELETE                       (Bearer token)   → { ok }   删云端存档，登录态保留
+//   POST   { action:'deleteAccount' } (Bearer)   → { ok, deleteAt }   申请注销（3 天后自动完成）
+//   POST   { action:'cancelDelete' }  (Bearer)   → { ok }             撤销注销
+//   GET                          (Bearer token)   → { ok, uid, has, p, at, deleteAt }
+//   POST   { p }                 (Bearer token)   → { ok, at }        上传个性化设置
+//   DELETE                       (Bearer token)   → { ok }            删云端存档，登录态保留
 //
 // 环境变量 / Secret（Cloudflare Pages → Settings → Environment variables）：
 //   MP_APP_ID      小程序 AppID，可不配，默认 wxf44733fe3bc08ad9
 //   MP_APP_SECRET  小程序 AppSecret（必须，配成 Secret，切勿写进仓库）
 //
-// KV（复用 AUTH_STORE）：
-//   mpsess:<token>   { openid, at }   TTL 60 天
-//   mpuser:<openid>  { p, at }        不过期，用户主动删除才清掉
+// KV（复用 AUTH_STORE，详见 _lib/mpAuth.js）：
+//   mpsess:<token>       { openid, at }   TTL 60 天
+//   mpsesslist:<openid>  [token...]       会话索引，注销时一次清空
+//   mpuser:<openid>      { p, at }        个性化设置
+//   mpdata:<openid>      { ... }          抽卡记录 / 收藏（/api/mp-data 写入）
+//   mpdel:<openid>       { at, due }      待注销标记（提交后 3 天内可撤销）
 //
 // 注意：文件名不能是 test-*.js（.gitignore 会把它吃掉）。
 
+import {
+	SESSION_DAYS,
+	randomToken,
+	uidOf,
+	readMpSession,
+	addMpSession,
+	removeMpSession,
+	getPendingDelete,
+	requestDeleteAccount,
+	cancelDeleteAccount,
+	sweepDeletions
+} from './_lib/mpAuth.js';
+
 const DEFAULT_APP_ID = 'wxf44733fe3bc08ad9';
-const SESS_PREFIX = 'mpsess:';
 const USER_PREFIX = 'mpuser:';
 const RATE_PREFIX = 'mpprof_rl:';
-const SESSION_DAYS = 60;
 const MAX_LEN = 4096;
 const LOGIN_RATE_LIMIT = 30; // 每 IP 每天登录次数
 const SAVE_RATE_LIMIT = 80; // 每 IP 每天保存次数
@@ -43,50 +59,6 @@ function json(body, status = 200) {
 		status,
 		headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS }
 	});
-}
-
-function randomToken() {
-	const bytes = new Uint8Array(32);
-	crypto.getRandomValues(bytes);
-	let out = '';
-	for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
-	return out;
-}
-
-async function sha256Hex(text) {
-	const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
-	const bytes = new Uint8Array(buf);
-	let out = '';
-	for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
-	return out;
-}
-
-async function uidOf(openid) {
-	const hex = await sha256Hex('ak-mp-user:' + openid);
-	return hex.slice(0, 8).toUpperCase();
-}
-
-function bearerToken(request) {
-	const h = String(request.headers.get('Authorization') || '');
-	const m = /^Bearer\s+([0-9a-f]{64})$/i.exec(h.trim());
-	return m ? m[1].toLowerCase() : '';
-}
-
-async function readSession(env, request) {
-	const token = bearerToken(request);
-	if (!token) return null;
-	let raw = null;
-	try {
-		raw = await env.AUTH_STORE.get(SESS_PREFIX + token);
-	} catch (e) {
-		return null;
-	}
-	if (!raw) return null;
-	try {
-		const rec = JSON.parse(raw);
-		if (rec && rec.openid) return { token, openid: String(rec.openid) };
-	} catch (e) { /* 坏记录按未登录处理 */ }
-	return null;
 }
 
 async function withinRateLimit(env, bucket, request, limit) {
@@ -148,11 +120,15 @@ async function handleLogin(env, request, body) {
 
 	const openid = String(data.openid);
 	const token = randomToken();
-	const now = Date.now();
-	await env.AUTH_STORE.put(SESS_PREFIX + token, JSON.stringify({ openid, at: now }), {
-		expirationTtl: SESSION_DAYS * 86400
+	await addMpSession(env, openid, token);
+	const pending = await getPendingDelete(env, openid);
+	return json({
+		ok: true,
+		token,
+		uid: await uidOf(openid),
+		days: SESSION_DAYS,
+		deleteAt: pending ? pending.due : 0
 	});
-	return json({ ok: true, token, uid: await uidOf(openid), days: SESSION_DAYS });
 }
 
 export async function onRequestOptions() {
@@ -162,6 +138,7 @@ export async function onRequestOptions() {
 export async function onRequestPost(context) {
 	const { request, env } = context;
 	if (!env.AUTH_STORE) return json({ ok: false, error: 'not_configured', msg: '服务未配置' }, 503);
+	await sweepDeletions(env);
 
 	let body = {};
 	try {
@@ -176,15 +153,25 @@ export async function onRequestPost(context) {
 		return handleLogin(env, request, body);
 	}
 
-	const sess = await readSession(env, request);
+	const sess = await readMpSession(env, request);
 	if (!sess) {
 		return json({ ok: false, error: 'unauthorized', msg: '登录已过期，请重新登录' }, 401);
 	}
 
 	if (action === 'logout') {
-		try {
-			await env.AUTH_STORE.delete(SESS_PREFIX + sess.token);
-		} catch (e) { /* 删不掉也无所谓，token 自身会过期 */ }
+		await removeMpSession(env, sess.openid, sess.token);
+		return json({ ok: true });
+	}
+
+	if (action === 'deleteAccount') {
+		const pending = await getPendingDelete(env, sess.openid);
+		if (pending) return json({ ok: true, deleteAt: pending.due, already: true });
+		const rec = await requestDeleteAccount(env, sess.openid);
+		return json({ ok: true, deleteAt: rec.due, graceDays: 3 });
+	}
+
+	if (action === 'cancelDelete') {
+		await cancelDeleteAccount(env, sess.openid);
 		return json({ ok: true });
 	}
 
@@ -209,8 +196,9 @@ export async function onRequestPost(context) {
 export async function onRequestGet(context) {
 	const { request, env } = context;
 	if (!env.AUTH_STORE) return json({ ok: false, error: 'not_configured', msg: '服务未配置' }, 503);
+	await sweepDeletions(env);
 
-	const sess = await readSession(env, request);
+	const sess = await readMpSession(env, request);
 	if (!sess) {
 		return json({ ok: false, error: 'unauthorized', msg: '登录已过期，请重新登录' }, 401);
 	}
@@ -222,13 +210,15 @@ export async function onRequestGet(context) {
 	} catch (e) {
 		rec = null;
 	}
+	const pending = await getPendingDelete(env, sess.openid);
 	const has = !!(rec && typeof rec.p === 'string' && rec.p);
 	return json({
 		ok: true,
-		uid: await uidOf(sess.openid),
+		uid: sess.uid,
 		has,
 		p: has ? rec.p : '',
-		at: has ? Number(rec.at) || 0 : 0
+		at: has ? Number(rec.at) || 0 : 0,
+		deleteAt: pending ? pending.due : 0
 	});
 }
 
@@ -236,7 +226,7 @@ export async function onRequestDelete(context) {
 	const { request, env } = context;
 	if (!env.AUTH_STORE) return json({ ok: false, error: 'not_configured', msg: '服务未配置' }, 503);
 
-	const sess = await readSession(env, request);
+	const sess = await readMpSession(env, request);
 	if (!sess) {
 		return json({ ok: false, error: 'unauthorized', msg: '登录已过期，请重新登录' }, 401);
 	}
