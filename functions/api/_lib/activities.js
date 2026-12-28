@@ -169,6 +169,8 @@ export async function buildActivities(env, nowMs, opts) {
       link: String(p.link || ''),
       pic: (p.pics && p.pics[0]) || '',
       url: '',
+      // 官博截图里「置顶」标记的博文，在首页近期消息里也排最前面
+      top: !!p.isTop,
     });
   }
 
@@ -230,13 +232,32 @@ export async function buildActivities(env, nowMs, opts) {
     });
   }
 
-  const rank = (it) => (it.kind === 'news' ? 2 : (it.status === 'ongoing' ? 0 : it.status === 'upcoming' ? 1 : 3));
+  // 排序优先级（2026-12-29 定型）：
+  //   置顶 > 临近开始 > 刚开始不久 > 开始已久 > 未带时间段的上新 news > 已结束
+  // 「刚开始不久」= 距开始 ≤ FRESH_START_DAYS 天。
+  // 同档内：临近开始按越近越前；进行中按刚开始的在前（daysSinceStart 小的在前）；已结束按刚结束的在前。
+  const FRESH_START_DAYS = 7;
+  const phaseOf = (it) => {
+    if (it.kind === 'news') return 'news';
+    if (it.status === 'upcoming') return 'upcoming';
+    if (it.status === 'ongoing') return ((Number(it.daysSinceStart) || 0) <= FRESH_START_DAYS ? 'fresh' : 'ongoing');
+    return 'ended';
+  };
+  const phaseRank = { upcoming: 0, fresh: 1, ongoing: 2, news: 3, ended: 4 };
+  const tieOf = (it, ph) => {
+    if (ph === 'upcoming') return Number(it.daysToStart) || 0;
+    if (ph === 'fresh' || ph === 'ongoing') return Number(it.daysSinceStart) || 0;
+    if (ph === 'ended') return Number(it.daysSinceEnd) || 0;
+    return 0;
+  };
   out.sort((a, b) => {
-    const r = rank(a) - rank(b);
-    if (r !== 0) return r;
-    if (a.kind === 'news' && b.kind === 'news') return (b.createdAt || 0) - (a.createdAt || 0);
-    if (a.status === 'ended' && b.status === 'ended') return (b.endTs || 0) - (a.endTs || 0);
-    return (a.startTs || 0) - (b.startTs || 0);
+    const ta = a && a.top ? 0 : 1, tb = b && b.top ? 0 : 1;
+    if (ta !== tb) return ta - tb;
+    const pa = phaseOf(a), pb = phaseOf(b);
+    const pr = phaseRank[pa] - phaseRank[pb];
+    if (pr !== 0) return pr;
+    if (pa === 'news') return (b.createdAt || 0) - (a.createdAt || 0);
+    return tieOf(a, pa) - tieOf(b, pb);
   });
   return out;
 }
