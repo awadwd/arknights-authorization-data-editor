@@ -218,10 +218,15 @@ export async function mergeWeibo(env, payload, nowMs, opts) {
     if (old) {
       const changed = old.text !== text || JSON.stringify(old.pics || []) !== JSON.stringify(pics) || old.isTop !== isTop || old.actStart !== (act ? act.startDate : '');
       if (changed) stats.postsUpdated++;
+      const newlyTop = !old.isTop && isTop;
       old.text = text;
       old.pics = pics;
       old.isNew = isNew;
       old.isTop = isTop;
+      // 新置顶的博文值得再推一次 QQ（先清掉旧的已推标记，让 tickQqPush 按置顶规则处理）
+      if (newlyTop && old.notified && old.notified.qq) {
+        old.notified = Object.assign({}, old.notified, { qq: false });
+      }
       old.manual = manual;
       old.noticeRef = !!(old.noticeRef || noticeRef);
       old.link = link;

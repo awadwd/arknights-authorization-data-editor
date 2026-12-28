@@ -280,6 +280,14 @@ export function formatWeiboForQq(post) {
   return `${title ? '【朝陇山】' + title + '\n' : '【朝陇山新动态】\n'}${body}${act}\n${link}`.slice(0, 1100);
 }
 
+/** 只有「置顶」或「上新 / 新品预售」类博文才值得推到群里；实物展示、抽奖结果、补款、周记表等一律不推 */
+export function isQqPushWorthy(post) {
+  if (!post) return false;
+  if (post.isTop) return true;
+  const t = String(post.text || '');
+  return /【上新】|#上新#|上新|新品|预售开启|预售即将开启|开启预售|开售/.test(t);
+}
+
 /**
  * 推送未推送过的「上新/活动」博文到 QQ 群。
  * 只推：isNew 或带活动时间段、且 24 小时内发布/首次采集到的博文（避免开启开关时把历史博文全推一遍）。
@@ -299,16 +307,30 @@ export async function tickQqPush(env, nowMs, opts) {
   if (!q.appSecret) return { ok: false, skipped: 'missing_app_secret', sent: 0 };
   if (!q.groupOpenid) return { ok: false, skipped: 'missing_group_openid', sent: 0 };
 
-  const store = await readWeibo(env);
-  let dirty = pruneWeibo(store, now);
-  const results = [];
-  let throttled = false;
+  // 并发互斥：两次采集同时跑会读到同一份未标记的快照，把同一批博文各推一遍（之前就踩过）。
+  // KV 非强一致，锁只是第一道闸；第二道是「发完文本立刻落盘 notified.qq 标记」。
+  const lockKey = 'qqbot:tick:lock';
+  let lockHeld = false;
+  if (env && env.AUTH_STORE) {
+    try {
+      const prev = await env.AUTH_STORE.get(lockKey);
+      if (prev && Number(prev) > Date.now() - 120000) {
+        return { ok: true, skipped: 'locked', sent: 0, results: [] };
+      }
+      await env.AUTH_STORE.put(lockKey, String(Date.now()), { expirationTtl: 180 });
+      lockHeld = true;
+    } catch (e) { /* KV 异常不阻塞推送 */ }
+  }
+  let store, dirty, results = [], throttled = false;
+  try {
+  store = await readWeibo(env);
+  dirty = pruneWeibo(store, now);
   for (const post of store.posts) {
     if (!post || throttled) continue;
     const flags = post.notified || {};
     if (flags.qq) continue;
     const isFresh = (Number(post.createdAt) || 0) > now - 24 * 3600 * 1000 || (Number(post.firstSeenAt) || 0) > now - 24 * 3600 * 1000;
-    const interesting = !!post.isNew || !!(post.actStart && post.actEnd);
+    const interesting = isQqPushWorthy(post);
     if (!isFresh || !interesting) {
       // 老博文 / 普通博文直接标成已处理，避免下次再判断
       post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
@@ -320,6 +342,8 @@ export async function tickQqPush(env, nowMs, opts) {
     if (r.ok) {
       post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
       dirty = true;
+      // 发完文本立刻把 notified.qq 写进 KV（不等配图发完）：否则推图耗时长，并发 tick 会重复发
+      try { await writeWeibo(env, store); dirty = false; } catch (e) { /* 留到最后再写 */ }
       // 文本发送成功后，只挑「长图信息海报」推图（方形商品图 / 日期图等装饰图不发）；
       // 最多推 q.maxImages 张；图片失败不影响文本已推送的标记
       if (q.pushImages && q.maxImages > 0 && Array.isArray(post.pics) && post.pics.length) {
@@ -347,6 +371,9 @@ export async function tickQqPush(env, nowMs, opts) {
   }
   if (dirty) await writeWeibo(env, store);
   return { ok: results.every((r) => r.ok), sent: results.filter((r) => r.ok).length, results, error: results.find((r) => !r.ok) ? results.find((r) => !r.ok).error : '' };
+  } finally {
+    if (lockHeld) { try { await env.AUTH_STORE.delete(lockKey); } catch (e) { /* ignore */ } }
+  }
 }
 
-export default { tickQqPush, sendQqGroupText, sendQqGroupImage, formatWeiboForQq, resolveQqConfig, getQqAccessToken, readQqLast };
+export default { tickQqPush, sendQqGroupText, sendQqGroupImage, formatWeiboForQq, resolveQqConfig, getQqAccessToken, readQqLast, isQqPushWorthy };
