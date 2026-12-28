@@ -263,7 +263,8 @@
 
         <!-- 首页消息（近期消息卡的人工兜底） -->
         <div class="panel">
-          <h3 class="panel-title">首页消息（近期消息卡）</h3>
+          <h3 class="panel-title">首页消息（已停用）</h3>
+          <p class="form-hint" style="margin:0 0 10px;">首页现在自动展示全部符合条件的消息（活动时间段 + 置顶 / 上新 / 预售 / 参展 / 线下活动博文），不再读取下面的设置，也不需要再手动「设为首页近期消息」。</p>
           <div class="form-row">
             <div class="form-group">
               <label class="form-label">人工覆盖</label>
@@ -291,7 +292,7 @@
             <label class="form-label">跳转链接（可空）</label>
             <input class="form-input" v-model="config.homeNotice.url" placeholder="留空用客户端内置的官方旗舰店链接" />
           </div>
-          <span class="form-hint">打开开关才会覆盖；关掉即刻回到「程序自动上下架」。</span>
+          <span class="form-hint">已不再影响首页显示，仅作历史配置保留。</span>
         </div>
 
         <!-- 活动时间段（首页信息栏上下滚动公告） -->
@@ -536,7 +537,7 @@
                     <button class="btn btn-sm" :class="p.isHomeNotice ? 'btn-primary' : 'btn-secondary'" type="button" @click="toggleWeiboHomeNotice(p)" :disabled="weiboPostSaving === p.mid">
                       {{ p.isHomeNotice ? '✓ 已设为首页近期消息（点击取消）' : '设为首页近期消息' }}
                     </button>
-                    <span class="wb-dim">首页近期消息同时只允许一条</span>
+                    <span class="wb-dim">此标记已不再影响首页（首页自动展示全部符合条件的消息）</span>
                   </div>
                   <div class="wb-post-body">{{ p.text }}</div>
                   <div v-if="p.pics && p.pics.length" class="wb-pics">

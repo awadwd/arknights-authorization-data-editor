@@ -99,8 +99,21 @@ function briefText(text, max) {
   return t.length > (max || 80) ? t.slice(0, max || 80) + '…' : t;
 }
 
+/** 首页/推送都关心的「消息类」博文关键词：上新、预售、补款、参展、线下活动等（实物展示、抽奖结果、周记表不算） */
+export const NOTICE_TEXT_RE = /上新|新品|预售|开售|贩售|发售|返场|补款|现货|预约|参展|线下活动|快闪/;
+export function isNoticePost(p) {
+  if (!p) return false;
+  if (p.isTop || p.manual || p.isHomeNotice) return true;
+  return NOTICE_TEXT_RE.test(String(p.text || ''));
+}
+
+/** 没有活动时间段的「上新/置顶」博文在首页信息栏的保留天数 */
+export const NEWS_TTL_DAYS = 30;
+
 /**
  * 汇总全部活动：微博博文里识别出的时间段 + 后台人工配置的活动。
+ * 另外把「置顶 / 上新 / 预售 / 参展 / 线下活动」等没有活动时间段的博文作为 kind='news' 条目一并返回，
+ * 这样首页近期消息不再依赖后台人工设置，所有符合条件的消息都会自动滚动展示。
  * 返回已排序（进行中 → 未开始 → 刚结束；同状态按开始时间升序）的数组，
  * 含 visible 标记；includeHidden=true 时连已下架（结束 >7 天）的也返回。
  */
@@ -129,7 +142,8 @@ export async function buildActivities(env, nowMs, opts) {
     }));
   };
 
-  // ① 微博博文
+  // ① 微博博文（带活动时间段的）
+  const seenMid = new Set();
   for (const p of ((store && store.posts) || [])) {
     if (!p) continue;
     const s = p.actStart || '';
@@ -138,9 +152,12 @@ export async function buildActivities(env, nowMs, opts) {
     const startTs = parseDateToTs(s);
     const endTs = parseDateToTs(e);
     if (!startTs) continue;
+    const mid = String(p.mid || p.mblogid || '');
+    if (mid) seenMid.add(mid);
     pushItem({
-      id: 'weibo:' + String(p.mid || p.mblogid || ''),
+      id: 'weibo:' + mid,
       source: 'weibo',
+      kind: 'activity',
       title: String(p.label || '').trim() || shortTitle(p.text),
       desc: briefText(p.text, 90),
       startDate: bjDate(startTs),
@@ -152,6 +169,40 @@ export async function buildActivities(env, nowMs, opts) {
       link: String(p.link || ''),
       pic: (p.pics && p.pics[0]) || '',
       url: '',
+    });
+  }
+
+  // ①b 微博博文（没有活动时间段，但属于置顶/上新/预售/参展/线下活动等消息）
+  for (const p of ((store && store.posts) || [])) {
+    if (!p) continue;
+    if (p.actStart) continue;
+    if (!isNoticePost(p)) continue;
+    const mid = String(p.mid || p.mblogid || '');
+    if (mid && seenMid.has(mid)) continue;
+    const createdTs = Number(p.createdAt) || Number(p.firstSeenAt) || 0;
+    if (!createdTs) continue;
+    const daysSince = Math.floor((now - createdTs) / DAY);
+    if (!includeHidden && daysSince > NEWS_TTL_DAYS) continue;
+    if (mid) seenMid.add(mid);
+    const isTop = !!p.isTop;
+    out.push({
+      id: 'weibo-new:' + mid,
+      source: 'weibo',
+      kind: 'news',
+      top: isTop,
+      badge: isTop ? '置顶' : '上新',
+      title: String(p.label || '').trim() || shortTitle(p.text),
+      desc: briefText(p.text, 90),
+      startDate: bjDate(createdTs),
+      endDate: '',
+      createdAt: createdTs,
+      mid: String(p.mid || ''),
+      mblogid: String(p.mblogid || ''),
+      link: String(p.link || ''),
+      pic: (p.pics && p.pics[0]) || '',
+      url: '',
+      status: 'news',
+      visible: true,
     });
   }
 
@@ -179,14 +230,15 @@ export async function buildActivities(env, nowMs, opts) {
     });
   }
 
-  const rank = (it) => (it.status === 'ongoing' ? 0 : it.status === 'upcoming' ? 1 : 2);
+  const rank = (it) => (it.kind === 'news' ? 2 : (it.status === 'ongoing' ? 0 : it.status === 'upcoming' ? 1 : 3));
   out.sort((a, b) => {
     const r = rank(a) - rank(b);
     if (r !== 0) return r;
-    if (a.status === 'ended') return b.endTs - a.endTs;
-    return a.startTs - b.startTs;
+    if (a.kind === 'news' && b.kind === 'news') return (b.createdAt || 0) - (a.createdAt || 0);
+    if (a.status === 'ended' && b.status === 'ended') return (b.endTs || 0) - (a.endTs || 0);
+    return (a.startTs || 0) - (b.startTs || 0);
   });
   return out;
 }
 
-export default { buildActivities, rangeState, parseDateToTs, bjDate, bjTodayStart, shortTitle, ACTIVITY_TTL_DAYS };
+export default { buildActivities, rangeState, parseDateToTs, bjDate, bjTodayStart, shortTitle, isNoticePost, ACTIVITY_TTL_DAYS, NEWS_TTL_DAYS };

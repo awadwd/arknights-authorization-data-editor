@@ -285,7 +285,7 @@ export function isQqPushWorthy(post) {
   if (!post) return false;
   if (post.isTop) return true;
   const t = String(post.text || '');
-  return /【上新】|#上新#|上新|新品|预售开启|预售即将开启|开启预售|开售/.test(t);
+  return /上新|新品|预售|开售|贩售|发售|返场|补款|现货|预约|参展|线下活动|快闪/.test(t);
 }
 
 /**
