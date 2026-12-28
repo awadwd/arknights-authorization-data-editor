@@ -29,6 +29,9 @@ jobs:
             echo "--- push"
             curl -sS -m 25 -X POST "$BASE/api/weibo/push" -H "X-Sync-Token: $SYNC_TOKEN" -H "Content-Type: application/json" -d '{}'
           else
+            echo "--- crawl"
+            curl -sS -m 25 -X POST "$BASE/api/weibo/crawl" -H "Content-Type: application/json" -d '{}' || true
+            echo
             echo "--- push"
             curl -sS -m 25 -X POST "$BASE/api/weibo/push" -H "Content-Type: application/json" -d '{}'
           fi

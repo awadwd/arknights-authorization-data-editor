@@ -16,8 +16,11 @@ export async function onRequest(context) {
   try { cfg = await getAppConfig(env); } catch (e) { cfg = null; }
   const cookie = await resolveWeiboCookie(env, cfg);
   if (!cookie) return json({ ok: false, skipped: 'no-cookie' }, 200);
+  // 和 /api/weibo/push 同样的策略：允许不带凭据的定时触发（只做增量采集，不泄露数据）；
+  // 带了 X-Sync-Token 就强制校验，填错直接 401。
   const auth = await verifySyncRequest(request, env);
-  if (!auth || !auth.isOwner) return json({ ok: false, error: 'unauthorized' }, 401);
+  const tokenHeader = request.headers.get('X-Sync-Token') || '';
+  if (tokenHeader && (!auth || !auth.isOwner)) return json({ ok: false, error: 'unauthorized' }, 401);
   if (cfg && cfg.weibo && cfg.weibo.autoCrawl === false && new URL(request.url).searchParams.get('force') !== '1') {
     return json({ ok: false, skipped: 'autoCrawl-off' }, 200);
   }
