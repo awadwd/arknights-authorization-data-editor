@@ -4,6 +4,7 @@
 
 import { readWeibo, pruneWeibo, writeWeibo, normalizePassLinks } from '../_lib/weiboStore.js';
 import { tickWeiboPush } from '../_lib/weiboPush.js';
+import { buildActivities, rangeState, parseDateToTs, bjDate } from '../_lib/activities.js';
 
 const CORS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -30,6 +31,12 @@ export async function onRequest(context) {
   const posts = store.posts.map((p) => {
     const passLinks = normalizePassLinks(p);
     const first = passLinks[0] || { box: '', category: '' };
+    let activity = null;
+    if (p.actStart) {
+      const sTs = parseDateToTs(p.actStart), eTs = parseDateToTs(p.actEnd || p.actStart) || sTs;
+      const st = rangeState(sTs, eTs, now);
+      if (st) activity = Object.assign({ startDate: bjDate(sTs), endDate: bjDate(eTs), startLabel: p.actStart, endLabel: p.actEnd || p.actStart }, st);
+    }
     return {
       mid: p.mid,
       mblogid: p.mblogid || '',
@@ -46,13 +53,20 @@ export async function onRequest(context) {
       passBox: first.box || '',
       passCategory: first.category || '',
       isHomeNotice: !!p.isHomeNotice,
+      actStart: p.actStart || '',
+      actEnd: p.actEnd || '',
+      actLabel: p.actLabel || '',
+      activity,
     };
   });
+  let activities = [];
+  try { activities = await buildActivities(env, now, { store }); } catch (e) { activities = []; }
   return new Response(JSON.stringify({
     ok: true,
     updatedAt: store.updatedAt,
     profile: 'https://weibo.com/u/6441489862',
     carousel: store.carousel,
     posts,
+    activities,
   }), { status: 200, headers: CORS });
 }

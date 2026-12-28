@@ -293,6 +293,56 @@
           </div>
           <span class="form-hint">打开开关才会覆盖；关掉即刻回到「程序自动上下架」。</span>
         </div>
+
+        <!-- 活动时间段（首页信息栏上下滚动公告） -->
+        <div class="panel">
+          <h3 class="panel-title">活动时间段（首页滚动公告）</h3>
+          <p class="form-hint" style="margin:0 0 10px;">
+            微博博文里识别到的【活动时间】时间段（如 2026年12月25日~2027年1月10日）会自动进来，无需手填；
+            下面可补充人工活动。显示口径：还有 N 天开始 / 今天开始 / 已开始 N 天 / 距结束 N 天 / 今天结束 / 已结束 N 天；
+            结束后超过 7 天自动从信息栏下架（博文保留）。多条活动时首页上下自动滚动，也支持手动上下滑动。
+          </p>
+          <div class="form-group">
+            <label class="form-label">多条活动自动滚动间隔（秒）</label>
+            <input class="form-input" type="number" min="2" max="30" v-model.number="config.activities.rotateSeconds" style="max-width:160px;" />
+          </div>
+          <div v-for="(it, idx) in config.activities.items" :key="idx" class="wb-post" style="margin-bottom:10px;">
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">标题</label>
+                <input class="form-input" v-model="it.title" placeholder="如 39.0 上新" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">开始日期</label>
+                <input class="form-input" v-model="it.start" placeholder="2026-12-25" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">结束日期</label>
+                <input class="form-input" v-model="it.end" placeholder="2027-01-10" />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">说明（可空）</label>
+                <input class="form-input" v-model="it.desc" placeholder="一句话说明" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">链接（可空）</label>
+                <input class="form-input" v-model="it.url" placeholder="https://..." />
+              </div>
+              <div class="form-group">
+                <label class="form-label">启用 / 删除</label>
+                <label class="switch">
+                  <input type="checkbox" v-model="it.enabled" />
+                  <span class="slider"></span>
+                </label>
+                <button class="btn btn-secondary" type="button" @click="removeActivity(idx)">删除</button>
+              </div>
+            </div>
+          </div>
+          <button class="btn btn-secondary" type="button" @click="addActivity">+ 添加人工活动</button>
+          <span class="form-hint" style="margin-left:8px;">改完点页面底部「保存配置」生效。</span>
+        </div>
         <!-- 微博主图 / 博文（服务端存档） -->
         <div class="panel wb-admin">
           <div class="wb-admin-head">
@@ -311,6 +361,79 @@
             （<code>weibo.com/u/6441489862</code> 自动采集主图与博文并上传）。采集令牌共用「市价 → 千岛接入」里生成的那枚。
             客户端首页优先读这份存档，服务端为空 / 超时 / 报错再回退直链。
           </p>
+          <div class="wb-auto">
+            <h4 class="wb-sub">自动抓取（朝陇山官博 uid=6441489862）</h4>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">微博登录 Cookie</label>
+                <input class="form-input" type="password" v-model="config.weibo.cookie"
+                  :placeholder="(config.weibo.cookieConfigured || (weibo && weibo.weiboCookieConfigured)) ? '已配置（留空 = 不修改）' : '浏览器登录 weibo.com 后复制 Cookie（含 SUB=...）'" />
+                <span class="form-hint">建议改配环境变量 WEIBO_COOKIE（优先）。微博接口现在必须登录态；没配 Cookie 时自动抓取跳过，只靠油猴脚本。</span>
+              </div>
+              <div class="form-group">
+                <label class="form-label">定时抓取（每 30 分钟）</label>
+                <label class="switch">
+                  <input type="checkbox" v-model="config.weibo.autoCrawl" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <div class="wb-admin-actions" style="margin-bottom:12px;">
+              <button class="btn btn-secondary" type="button" @click="weiboCrawlNow" :disabled="weiboCroaning">{{ weiboCroaning ? '抓取中...' : '立即抓取' }}</button>
+              <span v-if="weiboCrawlMsg" class="badge badge-connected">{{ weiboCrawlMsg }}</span>
+            </div>
+
+            <h4 class="wb-sub">QQ 机器人推送（只推到指定群）</h4>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">启用 QQ 推送</label>
+                <label class="switch">
+                  <input type="checkbox" v-model="config.qqBot.enabled" />
+                  <span class="slider"></span>
+                </label>
+                <span class="form-hint">开启后，新采集到的上新 / 活动博文自动推送到群。</span>
+              </div>
+              <div class="form-group">
+                <label class="form-label">AppID</label>
+                <input class="form-input" v-model="config.qqBot.appId" placeholder="102141580" />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">AppSecret</label>
+                <input class="form-input" type="password" v-model="config.qqBot.appSecret"
+                  :placeholder="(config.qqBot.secretConfigured || (weibo && weibo.qq && weibo.qq.secretConfigured)) ? '已配置（留空 = 不修改）' : '建议配环境变量 QQ_BOT_APP_SECRET'" />
+                <span class="form-hint">环境变量 QQ_BOT_APP_SECRET 优先；这里填的只存 KV，不进公开仓库。</span>
+              </div>
+              <div class="form-group">
+                <label class="form-label">群号（备注）</label>
+                <input class="form-input" v-model="config.qqBot.groupNumber" placeholder="1045868302" />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">群 OpenID（接口用）</label>
+                <input class="form-input" v-model="config.qqBot.groupOpenid" placeholder="机器人入群后拿到的 group_openid" />
+                <span class="form-hint">QQ 开放平台接口只认 group_openid（不认群号）；还需把调用出口 IP 加入开放平台白名单。</span>
+              </div>
+              <div class="form-group">
+                <label class="form-label">新博文自动推送</label>
+                <label class="switch">
+                  <input type="checkbox" v-model="config.qqBot.pushNewPosts" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <div class="wb-admin-actions" style="margin-bottom:8px;">
+              <button class="btn btn-primary" type="button" @click="qqSendTest" :disabled="qqTesting">{{ qqTesting ? '发送中...' : '发一条测试消息' }}</button>
+              <button class="btn btn-secondary" type="button" @click="qqTickNow" :disabled="qqTesting">立即推送未推送博文</button>
+              <span v-if="qqMsg" class="badge badge-connected">{{ qqMsg }}</span>
+              <span v-if="qqErr" class="save-error">{{ qqErr }}</span>
+            </div>
+            <p class="form-hint" style="margin:0 0 10px;">
+              先点页面底部「保存配置」再测试。{{ (weibo && weibo.qq && weibo.qq.last) ? ('最近一次 QQ 推送：' + (weibo.qq.last.ok ? '成功' : ('失败 · ' + (weibo.qq.last.error || '未知错误'))) + '（' + formatTime(new Date(weibo.qq.last.at).toISOString()) + '）') : '' }}
+            </p>
+          </div>
           <div v-if="weiboErr" class="alert alert-danger">{{ weiboErr }}</div>
           <div v-else-if="weiboLoading && !weibo" class="form-hint">正在读取微博存档...</div>
           <template v-else-if="weibo">
@@ -519,6 +642,11 @@ export default {
       weiboTicking: false,
       weiboTickMsg: '',
       weiboPostSaving: '',
+      weiboCroaning: false,
+      weiboCrawlMsg: '',
+      qqTesting: false,
+      qqMsg: '',
+      qqErr: '',
     }
   },
   computed: {
@@ -613,6 +741,25 @@ export default {
         homeNotice: {
           enabled: false, title: '', date: '', sub: '', url: '',
           ...(raw.homeNotice || {}),
+        },
+        activities: {
+          rotateSeconds: 4,
+          ...(raw.activities || {}),
+          items: Array.isArray(raw.activities && raw.activities.items)
+            ? raw.activities.items.map((x) => ({ id: '', title: '', start: '', end: '', desc: '', url: '', enabled: true, ...(x || {}) }))
+            : [],
+        },
+        weibo: {
+          autoCrawl: true,
+          ...(raw.weibo || {}),
+          cookie: '',
+          cookieConfigured: !!(raw.weibo && (raw.weibo.cookieConfigured || raw.weibo.cookie === '***' || raw.weibo.cookie)),
+        },
+        qqBot: {
+          enabled: false, appId: '102141580', groupNumber: '1045868302', groupOpenid: '', pushNewPosts: true,
+          ...(raw.qqBot || {}),
+          appSecret: '',
+          secretConfigured: !!(raw.qqBot && (raw.qqBot.secretConfigured || raw.qqBot.appSecret === '***' || raw.qqBot.appSecret)),
         },
         // token 永远从空开始：服务端返回的是 '***'，回填进输入框再保存会把真的 token 覆盖成星号
         notify: (() => {
@@ -831,6 +978,75 @@ export default {
         }
       } catch (e) { /* 诊断接口挂了不影响页面 */ }
     },
+    addActivity() {
+      if (!this.config.activities) this.config.activities = { rotateSeconds: 4, items: [] }
+      if (!Array.isArray(this.config.activities.items)) this.config.activities.items = []
+      this.config.activities.items.push({ id: '', title: '', start: '', end: '', desc: '', url: '', enabled: true })
+    },
+    removeActivity(idx) {
+      if (this.config.activities && Array.isArray(this.config.activities.items)) {
+        this.config.activities.items.splice(idx, 1)
+      }
+    },
+    async weiboCrawlNow() {
+      this.weiboCroaning = true
+      this.weiboCrawlMsg = ''
+      this.weiboErr = ''
+      try {
+        const { data } = await axios.post('/api/admin/weibo', { action: 'crawl' })
+        const r = (data && data.result) || {}
+        if (r.ok) {
+          this.weiboCrawlMsg = '抓取完成：命中 ' + (r.scanned || 0) + ' 条，新增 ' + ((r.stats && r.stats.postsAdded) || 0) + ' 条'
+        } else if (r.skipped) {
+          this.weiboCrawlMsg = '跳过：' + (r.skipped === 'no-cookie' ? '未配置微博 Cookie' : r.skipped)
+        } else {
+          this.weiboCrawlMsg = '抓取失败：' + (r.error || '未知错误')
+        }
+        try { await this.loadWeibo() } catch (e2) {}
+        setTimeout(() => { this.weiboCrawlMsg = '' }, 9000)
+      } catch (e) {
+        this.weiboErr = (e.response && e.response.data && e.response.data.error) || e.message
+      } finally {
+        this.weiboCroaning = false
+      }
+    },
+    async qqSendTest() {
+      this.qqTesting = true
+      this.qqMsg = ''
+      this.qqErr = ''
+      try {
+        const { data } = await axios.post('/api/admin/weibo', { action: 'qqTest' })
+        const r = (data && data.result) || {}
+        if (r.ok) {
+          this.qqMsg = '测试消息已发送'
+          try { await this.loadWeibo() } catch (e2) {}
+        } else {
+          this.qqErr = '发送失败：' + (r.error || (data && data.error) || '未知错误')
+        }
+      } catch (e) {
+        this.qqErr = (e.response && e.response.data && e.response.data.error) || e.message
+      } finally {
+        this.qqTesting = false
+        setTimeout(() => { this.qqMsg = '' }, 7000)
+      }
+    },
+    async qqTickNow() {
+      this.qqTesting = true
+      this.qqMsg = ''
+      this.qqErr = ''
+      try {
+        const { data } = await axios.post('/api/admin/weibo', { action: 'qqTick' })
+        const r = (data && data.result) || {}
+        this.qqMsg = '已推送 ' + (r.sent || 0) + ' 条' + (r.skipped ? '（' + r.skipped + '）' : '')
+        if (r.error) this.qqErr = r.error
+        try { await this.loadWeibo() } catch (e2) {}
+        setTimeout(() => { this.qqMsg = '' }, 7000)
+      } catch (e) {
+        this.qqErr = (e.response && e.response.data && e.response.data.error) || e.message
+      } finally {
+        this.qqTesting = false
+      }
+    },
     async loadWeibo() {
       this.weiboLoading = true
       this.weiboErr = ''
@@ -1041,6 +1257,38 @@ export default {
           delete payload.notify.pushplusConfigured
           if (!t || t === '***') delete payload.notify.pushplusToken
           else payload.notify.pushplusToken = t
+        }
+        if (payload.activities && Array.isArray(payload.activities.items)) {
+          const rs = Number(payload.activities.rotateSeconds)
+          payload.activities = {
+            ...payload.activities,
+            rotateSeconds: (Number.isFinite(rs) && rs >= 2) ? rs : 4,
+            items: payload.activities.items.map((it, i) => ({
+              id: String((it && it.id) || ('cfg-' + (i + 1))),
+              title: String((it && it.title) || '').trim(),
+              start: String((it && (it.start || it.startDate)) || '').trim(),
+              end: String((it && (it.end || it.endDate)) || '').trim(),
+              desc: String((it && it.desc) || '').trim(),
+              url: String((it && it.url) || '').trim(),
+              enabled: !it || it.enabled !== false,
+            })).filter((it) => it.title || it.start),
+          }
+        }
+        if (payload.weibo) {
+          const ck = String(payload.weibo.cookie || '').trim()
+          payload.weibo = { ...payload.weibo }
+          delete payload.weibo.cookieConfigured
+          if (!ck || ck === '***') delete payload.weibo.cookie
+          else payload.weibo.cookie = ck
+        }
+        if (payload.qqBot) {
+          const sec = String(payload.qqBot.appSecret || '').trim()
+          payload.qqBot = { ...payload.qqBot }
+          delete payload.qqBot.secretConfigured
+          delete payload.qqBot.lastError
+          delete payload.qqBot.lastPushAt
+          if (!sec || sec === '***') delete payload.qqBot.appSecret
+          else payload.qqBot.appSecret = sec
         }
         const data = await setAdminConfig(payload)
         if (data && data.success) {

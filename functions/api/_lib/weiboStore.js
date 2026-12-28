@@ -9,7 +9,7 @@
 // 博文：只收「置顶 / 带【上新】字样 / 手动点选添加」的（其余日常博文一律丢弃）；
 //       再保留最近 120 天或仍带未来时间点的，最多 80 条。
 
-import { detectLatestTime } from './weiboTime.js';
+import { detectLatestTime, detectActivityRange } from './weiboTime.js';
 
 export const WEIBO_KV_KEY = 'weibo:home';
 export const CAROUSEL_TTL_MS = 60 * 24 * 3600 * 1000;
@@ -51,7 +51,7 @@ function cleanPics(v) {
 
 /** 只有置顶 / 【上新】 / 手动添加 / 首页消息链接指向 / 被设为首页近期消息的博文才入库（其余日常博文直接丢弃） */
 export function keepPost(p) {
-  return !!(p && (p.isTop || p.isNew || p.manual || p.noticeRef || p.isHomeNotice));
+  return !!(p && (p.isTop || p.isNew || p.manual || p.noticeRef || p.isHomeNotice || (p.actStart && p.actEnd)));
 }
 
 // 后台人工标注的「关联通行证」：一条博文可以关联多个盒号 / 消息类别（数组，不限条数，仅做安全上限）。
@@ -103,13 +103,16 @@ export function pruneWeibo(data, nowMs) {
     if (!p || (!p.text && !(p.pics && p.pics.length))) return false;
     if (!keepPost(p)) return false;
     const created = Number(p.createdAt) || Number(p.firstSeenAt) || 0;
-    const futureTarget = Number(p.targetTime) > now - 2 * 24 * 3600 * 1000;
+    const actEndTs = p.actEnd ? Date.parse(p.actEnd + 'T00:00:00+08:00') : 0;
+    const futureTarget = Number(p.targetTime) > now - 2 * 24 * 3600 * 1000 || (actEndTs && actEndTs > now - 14 * 24 * 3600 * 1000);
     return futureTarget || !created || now - created <= POST_TTL_MS;
   });
   // 置顶 / 带未来时间点 / 新博文优先，其余按时间倒序，截断
   posts.sort((a, b) => {
-    const fa = (a.isHomeNotice ? 4 : 0) + ((a.targetTime && a.targetTime > now) || a.isTop ? 2 : 0);
-    const fb = (b.isHomeNotice ? 4 : 0) + ((b.targetTime && b.targetTime > now) || b.isTop ? 2 : 0);
+    const actA = a.actEnd ? Date.parse(a.actEnd + 'T23:59:59+08:00') : 0;
+    const actB = b.actEnd ? Date.parse(b.actEnd + 'T23:59:59+08:00') : 0;
+    const fa = (a.isHomeNotice ? 4 : 0) + ((a.targetTime && a.targetTime > now) || (actA && actA > now - 7 * 24 * 3600 * 1000) || a.isTop ? 2 : 0);
+    const fb = (b.isHomeNotice ? 4 : 0) + ((b.targetTime && b.targetTime > now) || (actB && actB > now - 7 * 24 * 3600 * 1000) || b.isTop ? 2 : 0);
     if (fa !== fb) return fb - fa;
     return (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
   });
@@ -206,13 +209,14 @@ export async function mergeWeibo(env, payload, nowMs, opts) {
     const isTop = !!(raw.isTop || raw.pinned || raw.top);
     // 后台「首页消息」配的跳转链接指向的那条博文：即使不是置顶/上新也要留住（客户端「看详情」要用）
     const noticeRef = !!noticeCode && (str(raw.mblogid) === noticeCode || mid === noticeCode);
-    // 只要 置顶 / 【上新】 / 手动点选 / 首页消息引用；其余日常博文直接跳过（不新增、同 mid 也不再更新）
-    if (!isTop && !isNew && !manual && !noticeRef) continue;
+    const act = detectActivityRange(text, now);
+    // 只要 置顶 / 【上新】 / 手动点选 / 首页消息引用 / 带活动时间段；其余日常博文直接跳过（不新增、同 mid 也不再更新）
+    if (!isTop && !isNew && !manual && !noticeRef && !act) continue;
     const link = normalizePostLink(Object.assign({}, raw, { mid }));
     const tgt = detectLatestTime(text, now);
     const notified = (old && old.notified) || { pre: false, on: false, after: false };
     if (old) {
-      const changed = old.text !== text || JSON.stringify(old.pics || []) !== JSON.stringify(pics) || old.isTop !== isTop;
+      const changed = old.text !== text || JSON.stringify(old.pics || []) !== JSON.stringify(pics) || old.isTop !== isTop || old.actStart !== (act ? act.startDate : '');
       if (changed) stats.postsUpdated++;
       old.text = text;
       old.pics = pics;
@@ -223,6 +227,9 @@ export async function mergeWeibo(env, payload, nowMs, opts) {
       old.link = link;
       old.createdAt = createdAt;
       old.lastSeenAt = now;
+      old.actStart = act ? act.startDate : '';
+      old.actEnd = act ? act.endDate : '';
+      old.actLabel = act ? `${act.startLabel} ~ ${act.endLabel}` : '';
       // 博文文本改了：重新识别时间点；时间点变了就重置已通知标记
       const newTs = tgt ? tgt.ts : 0;
       if (newTs !== (Number(old.targetTime) || 0)) {
@@ -246,6 +253,9 @@ export async function mergeWeibo(env, payload, nowMs, opts) {
         lastSeenAt: now,
         targetTime: tgt ? tgt.ts : 0,
         targetLabel: tgt ? tgt.label : '',
+        actStart: act ? act.startDate : '',
+        actEnd: act ? act.endDate : '',
+        actLabel: act ? `${act.startLabel} ~ ${act.endLabel}` : '',
         notified,
       });
       stats.postsAdded++;

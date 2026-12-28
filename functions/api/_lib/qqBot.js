@@ -1,0 +1,210 @@
+// QQ 机器人（QQ 开放平台官方 API）推送封装
+// ---------------------------------------------------------------------------
+// 用途：朝陇山官博有新动态（上新 / 活动时间段）时，推一条文本消息到指定 QQ 群。
+// 只在配置齐全时才发，失败一律返回 { ok:false, error }，绝不抛异常影响采集/首页接口。
+//
+// 配置（后台「配置管理 → QQ 机器人」或 KV config.qqBot）：
+//   enabled      总开关
+//   appId        机器人 AppID（默认 102141580）
+//   appSecret    机器人 AppSecret —— 建议放环境变量 QQ_BOT_APP_SECRET（环境变量优先）
+//   groupOpenid  目标群的 group_openid（机器人入群后拿到；群号只是备注，接口不认群号）
+//   groupNumber  群号备注（1045868302）
+//
+// 接口：
+//   POST https://bots.qq.com/app/getAppAccessToken  { appId, clientSecret } → access_token (7200s)
+//   POST https://api.sgroup.qq.com/v2/groups/{group_openid}/messages
+//        Authorization: QQBot <token>   { content, msg_type: 0, msg_seq }
+//   主动消息不带 msg_id；被动回复（5 分钟内）带 msg_id。
+// 注意：QQ 开放平台要求调用方出口 IP 在白名单内（否则 code 11298），需把 Cloudflare 出口加入白名单
+//       （或放开 0.0.0.0/0）后才会成功。
+
+import { getAppConfig } from './appConfig.js';
+import { readWeibo, writeWeibo, pruneWeibo } from './weiboStore.js';
+
+const TOKEN_URL = 'https://bots.qq.com/app/getAppAccessToken';
+const API_BASE = 'https://api.sgroup.qq.com';
+const TOKEN_KEY = 'qqbot:token';
+const LAST_KEY = 'qqbot:last';
+const REQUEST_TIMEOUT_MS = 8000;
+
+function str(v) { return String(v == null ? '' : v).trim(); }
+
+export async function resolveQqConfig(env, cfgIn) {
+  let cfg = cfgIn;
+  if (!cfg) { try { cfg = await getAppConfig(env); } catch (e) { cfg = null; } }
+  const q = (cfg && cfg.qqBot) || {};
+  const appSecret = str(env && env.QQ_BOT_APP_SECRET) || str(q.appSecret);
+  return {
+    enabled: !!q.enabled,
+    appId: str(q.appId) || str(env && env.QQ_BOT_APP_ID) || '102141580',
+    appSecret,
+    groupOpenid: str(q.groupOpenid),
+    groupNumber: str(q.groupNumber) || '1045868302',
+    pushNewPosts: q.pushNewPosts !== false,
+    secretConfigured: !!appSecret,
+    groupConfigured: !!str(q.groupOpenid),
+  };
+}
+
+async function fetchWithTimeout(url, opts, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms || REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function recordLast(env, result) {
+  if (!env || !env.AUTH_STORE) return;
+  try {
+    await env.AUTH_STORE.put(LAST_KEY, JSON.stringify(Object.assign({ at: Date.now() }, result)));
+  } catch (e) { /* ignore */ }
+}
+
+export async function readQqLast(env) {
+  if (!env || !env.AUTH_STORE) return null;
+  try {
+    const raw = await env.AUTH_STORE.get(LAST_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }
+}
+
+/** 取 access_token（KV 缓存，提前 120 秒过期）；失败返回 { error } */
+export async function getQqAccessToken(env, q, force) {
+  if (!q || !q.appId || !q.appSecret) return { error: 'missing_app_secret' };
+  if (!force && env && env.AUTH_STORE) {
+    try {
+      const raw = await env.AUTH_STORE.get(TOKEN_KEY);
+      if (raw) {
+        const c = JSON.parse(raw);
+        if (c && c.token && Number(c.exp) > Date.now() + 120000 && c.appId === q.appId) return { token: c.token };
+      }
+    } catch (e) { /* ignore */ }
+  }
+  try {
+    const r = await fetchWithTimeout(TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ appId: q.appId, clientSecret: q.appSecret }),
+    }, REQUEST_TIMEOUT_MS);
+    const text = await r.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch (e) { data = null; }
+    const token = data && (data.access_token || data.accessToken);
+    if (!r.ok || !token) {
+      return { error: `token_failed:${r.status}:${String(text).slice(0, 160)}` };
+    }
+    const ttl = Math.max(300, Number(data.expires_in || data.expiresIn || 7200));
+    if (env && env.AUTH_STORE) {
+      try { await env.AUTH_STORE.put(TOKEN_KEY, JSON.stringify({ token, exp: Date.now() + ttl * 1000, appId: q.appId }), { expirationTtl: Math.min(ttl, 86400 * 30) }); } catch (e) { /* ignore */ }
+    }
+    return { token };
+  } catch (e) {
+    return { error: 'token_network:' + String((e && e.message) || e).slice(0, 120) };
+  }
+}
+
+/** 发一条群文本消息。opts: { msgId } 传了就走被动回复；返回 { ok, error?, raw? } */
+export async function sendQqGroupText(env, text, opts) {
+  const o = opts || {};
+  const q = await resolveQqConfig(env, o.cfg);
+  if (!q.enabled) return { ok: false, error: 'disabled' };
+  if (!q.appSecret) return { ok: false, error: 'missing_app_secret' };
+  if (!q.groupOpenid) return { ok: false, error: 'missing_group_openid' };
+  const content = str(text).slice(0, 1200);
+  if (!content) return { ok: false, error: 'empty_text' };
+  const tk = await getQqAccessToken(env, q, !!o.forceToken);
+  if (!tk.token) { await recordLast(env, { ok: false, error: tk.error }); return { ok: false, error: tk.error }; }
+  const body = { content, msg_type: 0, msg_seq: Math.floor(Math.random() * 1000000) };
+  if (o.msgId) { body.msg_id = str(o.msgId); body.msg_seq = 1; }
+  const url = `${API_BASE}/v2/groups/${encodeURIComponent(q.groupOpenid)}/messages`;
+  try {
+    const r = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `QQBot ${tk.token}`,
+        'X-Union-Appid': q.appId,
+      },
+      body: JSON.stringify(body),
+    }, REQUEST_TIMEOUT_MS);
+    const raw = await r.text();
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { data = null; }
+    if (r.ok && !(data && data.code && Number(data.code) !== 0)) {
+      await recordLast(env, { ok: true, groupOpenid: q.groupOpenid, id: (data && data.id) || '' });
+      return { ok: true, id: (data && data.id) || '' };
+    }
+    const err = `api_failed:${r.status}:${String(raw).slice(0, 200)}`;
+    await recordLast(env, { ok: false, error: err });
+    return { ok: false, error: err };
+  } catch (e) {
+    const err = 'network:' + String((e && e.message) || e).slice(0, 120);
+    await recordLast(env, { ok: false, error: err });
+    return { ok: false, error: err };
+  }
+}
+
+/** 组装一条朝陇山博文的推送文本 */
+export function formatWeiboForQq(post) {
+  const t = String((post && post.text) || '').replace(/\r/g, '');
+  const act = post && post.actStart ? `\n活动时间：${post.actStart} ~ ${post.actEnd || post.actStart}` : '';
+  let body = t.replace(/#[^#\n]{1,40}#/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const title = str(post && post.label) || '';
+  if (body.length > 420) body = body.slice(0, 420) + '…';
+  const link = str(post && post.link) || 'https://weibo.com/u/6441489862';
+  return `${title ? '【朝陇山】' + title + '\n' : '【朝陇山新动态】\n'}${body}${act}\n${link}`.slice(0, 1100);
+}
+
+/**
+ * 推送未推送过的「上新/活动」博文到 QQ 群。
+ * 只推：isNew 或带活动时间段、且 24 小时内发布/首次采集到的博文（避免开启开关时把历史博文全推一遍）。
+ * opts: { force, test, msgId }
+ */
+export async function tickQqPush(env, nowMs, opts) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const o = opts || {};
+  let cfg = null;
+  try { cfg = await getAppConfig(env); } catch (e) { cfg = null; }
+  const q = await resolveQqConfig(env, cfg);
+  if (o.test) {
+    const r = await sendQqGroupText(env, '【方舟通行证】QQ 机器人推送测试成功 ✅', { cfg, forceToken: true });
+    return Object.assign({ checked: 0, sent: 0 }, r, r.ok ? { test: true } : {});
+  }
+  if (!q.enabled || !q.pushNewPosts) return { ok: true, skipped: !q.enabled ? 'disabled' : 'push-off', sent: 0 };
+  if (!q.appSecret) return { ok: false, skipped: 'missing_app_secret', sent: 0 };
+  if (!q.groupOpenid) return { ok: false, skipped: 'missing_group_openid', sent: 0 };
+
+  const store = await readWeibo(env);
+  let dirty = pruneWeibo(store, now);
+  const results = [];
+  let throttled = false;
+  for (const post of store.posts) {
+    if (!post || throttled) continue;
+    const flags = post.notified || {};
+    if (flags.qq) continue;
+    const isFresh = (Number(post.createdAt) || 0) > now - 24 * 3600 * 1000 || (Number(post.firstSeenAt) || 0) > now - 24 * 3600 * 1000;
+    const interesting = !!post.isNew || !!(post.actStart && post.actEnd);
+    if (!isFresh || !interesting) {
+      // 老博文 / 普通博文直接标成已处理，避免下次再判断
+      post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
+      dirty = true;
+      continue;
+    }
+    const r = await sendQqGroupText(env, formatWeiboForQq(post), { cfg });
+    results.push({ mid: post.mid, ok: !!r.ok, error: r.error || '' });
+    if (r.ok) {
+      post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
+      dirty = true;
+    } else {
+      // 配置/网络类错误：本轮停手，下次再试（避免刷接口）
+      throttled = true;
+    }
+  }
+  if (dirty) await writeWeibo(env, store);
+  return { ok: results.every((r) => r.ok), sent: results.filter((r) => r.ok).length, results, error: results.find((r) => !r.ok) ? results.find((r) => !r.ok).error : '' };
+}
+
+export default { tickQqPush, sendQqGroupText, formatWeiboForQq, resolveQqConfig, getQqAccessToken, readQqLast };

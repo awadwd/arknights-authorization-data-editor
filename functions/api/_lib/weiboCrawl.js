@@ -1,0 +1,156 @@
+// 微博自动抓取（朝陇山官博 uid=6441489862）
+// ---------------------------------------------------------------------------
+// 微博网页接口现在要求登录态（游客 Cookie 只能拿到访客身份，mymblog 返回 403「请登录后使用」）。
+// 所以服务端抓取需要一条登录 Cookie：
+//   - 环境变量 WEIBO_COOKIE（优先）或后台「微博自动抓取」里填的 config.weibo.cookie
+//   - 浏览器登录 weibo.com 后从开发者工具复制请求头里的 Cookie（至少含 SUB=...）
+// 没配 Cookie 时直接 skipped，不报错；油猴脚本 public/weibo.user.js 仍是可用的采集方式。
+// 抓到后只保留：置顶 / 上新·预售·活动时间段 / 带活动时间段 的博文，再交给 mergeWeibo 入库。
+// 注意 Cookie 等同于账号登录态：只存 KV，不下发任何客户端接口，也不写进仓库。
+
+import { getAppConfig } from './appConfig.js';
+import { mergeWeibo } from './weiboStore.js';
+import { detectActivityRange } from './weiboTime.js';
+import { tickWeiboPush } from './weiboPush.js';
+import { tickQqPush } from './qqBot.js';
+
+const UID = '6441489862';
+const AJAX_URL = `https://weibo.com/ajax/statuses/mymblog?uid=${UID}&page=1&feature=0`;
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+const CRAWL_TIMEOUT_MS = 9000;
+
+function str(v) { return String(v == null ? '' : v).trim(); }
+
+export async function resolveWeiboCookie(env, cfgIn) {
+  const fromEnv = str(env && env.WEIBO_COOKIE);
+  if (fromEnv) return fromEnv;
+  let cfg = cfgIn;
+  if (!cfg) { try { cfg = await getAppConfig(env); } catch (e) { cfg = null; } }
+  return str(cfg && cfg.weibo && cfg.weibo.cookie);
+}
+
+function stripHtml(s) {
+  return String(s || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function parseCreatedAt(v) {
+  if (typeof v === 'number' && v > 0) return v < 1e12 ? v * 1000 : v;
+  const t = Date.parse(str(v));
+  return Number.isNaN(t) ? 0 : t;
+}
+
+function picsOf(item) {
+  const out = [];
+  const ids = Array.isArray(item && item.pic_ids) ? item.pic_ids : [];
+  const infos = (item && item.pic_infos) || {};
+  const push = (u) => {
+    const s = str(u);
+    if (!s) return;
+    const url = s.startsWith('//') ? 'https:' + s : s;
+    if (/^https?:\/\//i.test(url) && /(sinaimg\.cn|weibocdn\.com)/i.test(url) && !out.includes(url)) out.push(url);
+  };
+  for (const pid of ids) {
+    const info = infos[pid] || {};
+    const cand = (info.largest && (info.largest.url || info.largest.geo)) ||
+      (info.original && (info.original.url || info.original.geo)) ||
+      (info.large && (info.large.url || info.large.geo)) ||
+      (info.mw2000 && (info.mw2000.url || info.mw2000.geo)) || '';
+    push(cand);
+    if (!cand && pid) push(`https://wx1.sinaimg.cn/large/${pid}.jpg`);
+  }
+  if (!out.length && Array.isArray(item && item.pics)) {
+    for (const p of item.pics) push(typeof p === 'string' ? p : (p && p.url));
+  }
+  return out.slice(0, 9);
+}
+
+function isInterestingText(text) {
+  return /【上新】|#上新#|上新|新品|预售|开售|现货|返场|活动时间|活动期间|活动日期|贩售|发售|预约/.test(text);
+}
+
+/** 把 mymblog 的 list 映射成 mergeWeibo 认识的 posts payload */
+export function mapMymblogList(list, nowMs) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const posts = [];
+  for (const item of (Array.isArray(list) ? list : [])) {
+    if (!item) continue;
+    const text = str(item.text_raw || stripHtml(item.text)).replace(/\u200b/g, '');
+    const mid = str(item.mid || item.id);
+    const mblogid = str(item.mblogid);
+    if (!mid || !text) continue;
+    const isTop = !!(item.isTop || item.is_top || item.title && /置顶/.test(str(item.title.text)));
+    const act = detectActivityRange(text, now);
+    const isNew = isInterestingText(text);
+    if (!isTop && !isNew && !act) continue;
+    posts.push({
+      mid,
+      mblogid,
+      text,
+      pics: picsOf(item),
+      createdAt: parseCreatedAt(item.created_at || item.createdAt),
+      isTop,
+      isNew,
+      link: mblogid ? `https://weibo.com/${UID}/${mblogid}` : `https://weibo.com/${UID}/${mid}`,
+    });
+  }
+  return posts;
+}
+
+async function fetchWithTimeout(url, opts, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms || CRAWL_TIMEOUT_MS);
+  try {
+    return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 抓一次并入库。返回：
+ *   { ok:true, stats, postsAdded, updatedAt } 或 { ok:false, skipped:'no-cookie' } 或 { ok:false, error }
+ */
+export async function crawlWeibo(env, nowMs, opts) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const o = opts || {};
+  const cookie = await resolveWeiboCookie(env, o.cfg);
+  if (!cookie) return { ok: false, skipped: 'no-cookie', message: '未配置微博 Cookie（后台→微博自动抓取 或环境变量 WEIBO_COOKIE）' };
+  let r, text;
+  try {
+    r = await fetchWithTimeout(AJAX_URL, {
+      headers: {
+        'User-Agent': UA,
+        Accept: 'application/json, text/plain, */*',
+        Referer: `https://weibo.com/u/${UID}`,
+        Origin: 'https://weibo.com',
+        'X-Requested-With': 'XMLHttpRequest',
+        Cookie: cookie,
+      },
+    }, CRAWL_TIMEOUT_MS);
+    text = await r.text();
+  } catch (e) {
+    return { ok: false, error: 'network:' + String((e && e.message) || e).slice(0, 120) };
+  }
+  let data = null;
+  try { data = JSON.parse(text); } catch (e) { data = null; }
+  if (!r.ok || !data || data.ok !== 1) {
+    const msg = (data && (data.message || data.msg || data.error)) || String(text || '').slice(0, 120);
+    return { ok: false, error: `fetch_failed:${r.status}:${msg}`.slice(0, 220) };
+  }
+  const posts = mapMymblogList((data.data && data.data.list) || [], now);
+  const { store, stats } = await mergeWeibo(env, { posts }, now, { noticeCode: o.noticeCode || '' });
+  let push = null, qq = null;
+  try { push = await tickWeiboPush(env, now); } catch (e) { push = null; }
+  try { qq = await tickQqPush(env, now); } catch (e) { qq = null; }
+  return { ok: true, updatedAt: store.updatedAt, scanned: posts.length, stats, push, qq };
+}
+
+export default { crawlWeibo, mapMymblogList, resolveWeiboCookie };

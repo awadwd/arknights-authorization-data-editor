@@ -1,0 +1,26 @@
+// POST|GET /api/weibo/crawl —— 服务端自动抓取朝陇山官博（需要配置微博 Cookie）
+// 鉴权：X-Sync-Token 或 owner 会话；未配置 Cookie 时直接 skipped（匿名也可触发，不会有副作用）。
+// 抓取成功后自动入库并触发提醒推送 / QQ 群推送。
+import { verifySyncRequest, syncCors } from '../_lib/syncAuth.js';
+import { getAppConfig } from '../_lib/appConfig.js';
+import { resolveWeiboCookie, crawlWeibo } from '../_lib/weiboCrawl.js';
+
+function json(data, status) {
+  return new Response(JSON.stringify(data), { status: status || 200, headers: syncCors('GET, POST, OPTIONS') });
+}
+
+export async function onRequest(context) {
+  const { request, env } = context;
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: syncCors('GET, POST, OPTIONS') });
+  let cfg = null;
+  try { cfg = await getAppConfig(env); } catch (e) { cfg = null; }
+  const cookie = await resolveWeiboCookie(env, cfg);
+  if (!cookie) return json({ ok: false, skipped: 'no-cookie' }, 200);
+  const auth = await verifySyncRequest(request, env);
+  if (!auth || !auth.isOwner) return json({ ok: false, error: 'unauthorized' }, 401);
+  if (cfg && cfg.weibo && cfg.weibo.autoCrawl === false && new URL(request.url).searchParams.get('force') !== '1') {
+    return json({ ok: false, skipped: 'autoCrawl-off' }, 200);
+  }
+  const result = await crawlWeibo(env, Date.now(), { cfg });
+  return json(result, 200);
+}

@@ -119,6 +119,33 @@ export const DEFAULT_CONFIG = {
     sub: '',               // 一句话说明，可空
     url: '',               // 留空用客户端内置的官方旗舰店链接
   },
+  // 活动时间段（首页「近期消息」里上下滚动的活动公告）
+  // 来源有两处：① 微博博文里识别出的【活动时间】时间段（自动）；② 这里人工补充的条目。
+  // 状态与「结束 >7 天自动下架信息栏」由服务端 functions/api/_lib/activities.js 统一计算。
+  activities: {
+    items: [],            // [{ id, title, start:'2026-12-25', end:'2027-01-10', desc:'', url:'', enabled:true }]
+    rotateSeconds: 4,     // 多条活动时客户端自动上下滚动的间隔（秒）
+    showEndedDays: 7,     // 结束后仍保留在信息栏的天数（>7 天自动下架，博文保留）
+  },
+  // 微博自动抓取（朝陇山官博 uid=6441489862）
+  // 微博网页接口现在必须登录态：在后台填浏览器 Cookie（或环境变量 WEIBO_COOKIE）后，
+  // 定时任务 /api/weibo/crawl 才能直接抓；没填则只靠油猴脚本采集。
+  weibo: {
+    autoCrawl: true,
+    cookie: '',           // 微博登录 Cookie（含 SUB=...），仅存 KV，不下发客户端
+  },
+  // QQ 机器人（官方 QQ 开放平台）推送朝陇山新博文到指定群
+  // AppSecret 建议放环境变量 QQ_BOT_APP_SECRET（环境变量优先），后台填写也行（仅存 KV）。
+  // 群号只是给人看的备注；真正调用接口要用 groupOpenid（机器人入群后由 /api/weibo/qq 的 groups 探测拿到并填进来）。
+  qqBot: {
+    enabled: false,
+    appId: '102141580',
+    groupNumber: '1045868302',
+    groupOpenid: '',
+    pushNewPosts: true,
+    lastError: '',
+    lastPushAt: null,
+  },
   // 管理员通知：新反馈工单直接推微信（PushPlus）
   // token 也可以放环境变量 PUSHPLUS_TOKEN，环境变量优先；两边都没有就静默跳过。
   notify: {

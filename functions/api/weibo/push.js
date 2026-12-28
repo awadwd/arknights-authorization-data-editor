@@ -3,6 +3,7 @@
 
 import { verifySyncRequest, syncCors } from '../_lib/syncAuth.js';
 import { tickWeiboPush } from '../_lib/weiboPush.js';
+import { tickQqPush } from '../_lib/qqBot.js';
 
 function json(data, status) {
   return new Response(JSON.stringify(data), { status: status || 200, headers: syncCors('GET, POST, OPTIONS') });
@@ -18,5 +19,7 @@ export async function onRequest(context) {
   const url = new URL(request.url);
   const force = url.searchParams.get('force') === '1';
   const result = await tickWeiboPush(env, Date.now(), { force });
-  return json(result, 200);
+  let qq = null;
+  try { qq = await tickQqPush(env, Date.now(), {}); } catch (e) { qq = null; }
+  return json(Object.assign({}, result, { qq }), 200);
 }

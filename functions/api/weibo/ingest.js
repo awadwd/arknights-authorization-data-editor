@@ -26,6 +26,7 @@ async function noticePostCode(env) {
   return '';
 }
 import { tickWeiboPush } from '../_lib/weiboPush.js';
+import { tickQqPush } from '../_lib/qqBot.js';
 
 const CORS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -64,11 +65,14 @@ export async function onRequest(context) {
   const { store, stats } = await mergeWeibo(env, body, now, { noticeCode });
   let push = null;
   try { push = await tickWeiboPush(env, now); } catch (e) { /* ignore */ }
+  let qq = null;
+  try { qq = await tickQqPush(env, now); } catch (e) { /* ignore */ }
   return json({
     ok: true,
     updatedAt: store.updatedAt,
     stats,
     push,
+    qq,
     // 客户端（油猴脚本）拿到 wanted 后，如果本次扫描结果里有这条，会追加上传一次
     wanted: noticeCode ? [noticeCode] : [],
   });

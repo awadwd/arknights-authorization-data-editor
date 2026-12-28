@@ -29,6 +29,15 @@ function publicView(cfg) {
     out.notify.pushplusConfigured = true;
     out.notify.pushplusToken = '***';
   }
+  // 微博登录 Cookie / QQ 机器人 AppSecret 等同理：只回「有没有配」
+  if (out.weibo && out.weibo.cookie) {
+    out.weibo.cookieConfigured = true;
+    out.weibo.cookie = '***';
+  }
+  if (out.qqBot && out.qqBot.appSecret) {
+    out.qqBot.secretConfigured = true;
+    out.qqBot.appSecret = '***';
+  }
   return out;
 }
 

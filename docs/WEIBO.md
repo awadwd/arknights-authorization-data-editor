@@ -72,3 +72,35 @@
 - **首页消息引用的博文**：后台「首页消息」里配的跳转链接（`weibo.com/6441489862/<mblogid>`）指向的那条博文，
   即使不是置顶 / 【上新】也会被保留（字段 `noticeRef`）。脚本上传后接口会返回 `wanted: [mblogid]`，
   脚本若在本次扫描结果里找到了它，会自动补传一次，保证客户端「看详情」能打开站内博文详情。
+
+## 活动时间段（2026-12-28）
+
+- **识别**：`/api/weibo/ingest` 与 `/api/weibo/crawl` 入库时调用 `weiboTime.detectActivityRange()`，支持
+  `【活动时间】2026年12月25日~2027年1月10日`、`2026.12.25-2027.1.10`、`12月25日-1月10日`、`12/25~1/10` 等写法；
+  存 `actStart/actEnd/actLabel`，带时间段的博文即使不是置顶/【上新】也会入库保留。
+- **状态口径**（`functions/api/_lib/activities.js`，北京时间自然日）：
+  `upcoming 还有 N 天开始` / `ongoing 今天开始·已开始 N 天·距结束 N 天·今天结束` / `ended 已结束 N 天`。
+  结束后 **超过 7 天**：`visible=false`，自动从首页信息栏下架，但博文保留（`/api/weibo/home` 仍返回）。
+- **接口**：`GET /api/app/activities`（仅返回当前应显示的活动，含 `rotateSeconds`）；
+  `/api/weibo/home` 的每条博文新增 `actStart/actEnd/actLabel/activity`，顶层新增 `activities`；
+  `/api/app/home-notice` 也附带 `activities` 与 `rotateSeconds`。
+- **后台配置**：配置管理 →「活动时间段（首页滚动公告）」可加人工活动（标题/起止日期/说明/链接/enabled），
+  可调 `rotateSeconds`（默认 4 秒，多条活动时客户端上下自动滚动，也可手动上下滑动）。
+- **客户端**：首页 `homeNotices` 合并活动行（进行中/即将开始/已结束，结束 >7 天不显示），
+  `notice-swiper` 上下轮播；博文详情 / 日历页显示活动时间段。
+
+## 微博自动抓取 + QQ 机器人（2026-12-28）
+
+- 微博网页接口（`weibo.com/ajax/statuses/mymblog`）现在必须登录态：后台「微博 → 自动抓取」填 Cookie
+  （或环境变量 `WEIBO_COOKIE`，优先）后，`.github/workflows/weibo-push.yml` 每 30 分钟先调
+  `POST /api/weibo/crawl`（带 `X-Sync-Token`）再调 `/api/weibo/push`；没配 Cookie 时 `crawl` 返回 `skipped:no-cookie`。
+  油猴脚本 `public/weibo.user.js` 仍可用。
+- QQ 机器人（官方 API，`functions/api/_lib/qqBot.js`）：
+  - 配置：`config.qqBot`（后台「QQ 机器人推送」面板）或环境变量 `QQ_BOT_APP_SECRET`（优先）。
+    `appId` 默认 `102141580`，`groupNumber` 备注 `1045868302`，真正调用要用 `groupOpenid`（机器人入群后拿到）。
+  - 取 token：`POST https://bots.qq.com/app/getAppAccessToken`（KV 缓存，提前 2 分钟过期）；
+    发群消息：`POST https://api.sgroup.qq.com/v2/groups/{group_openid}/messages`。
+  - 触发：采集/抓取入库后 `tickQqPush()` 推 24 小时内新出现且 `isNew` 或带活动时间段的博文（每条只推一次，
+    标记 `notified.qq`）；也可在后台点「发一条测试消息 / 立即推送未推送博文」，或 `POST /api/weibo/qq {action}`。
+  - 注意：QQ 开放平台要求调用出口 IP 在白名单内（否则 `code 11298`），需把 Cloudflare 出口 IP 加白；
+    群主动消息受平台策略限制，若要求被动回复需带 `msg_id`。

@@ -10,6 +10,9 @@ import { getAppConfig } from '../_lib/appConfig.js';
 import { collectTokenStatus } from '../_lib/collectAuth.js';
 import { resolvePushToken } from '../_lib/pushplus.js';
 import { loadBoxData } from '../_lib/boxData.js';
+import { resolveQqConfig, readQqLast } from '../_lib/qqBot.js';
+import { crawlWeibo } from '../_lib/weiboCrawl.js';
+import { rangeState, parseDateToTs, bjDate } from '../_lib/activities.js';
 
 function cors() {
   return {
@@ -47,6 +50,14 @@ function serializePost(p) {
     link: p.link || '',
     targetTime: p.targetTime || 0,
     targetLabel: p.targetLabel || '',
+    actStart: p.actStart || '',
+    actEnd: p.actEnd || '',
+    actLabel: p.actLabel || '',
+    activity: p.actStart ? (() => {
+      const sTs = parseDateToTs(p.actStart), eTs = parseDateToTs(p.actEnd || p.actStart) || sTs;
+      const st = rangeState(sTs, eTs, Date.now());
+      return st ? Object.assign({ startDate: bjDate(sTs), endDate: bjDate(eTs), startLabel: p.actStart, endLabel: p.actEnd || p.actStart }, st) : null;
+    })() : null,
     // 人工标注：提炼标题 / 首页近期消息 / 关联通行证（可多条）
     label: p.label || '',
     isHomeNotice: !!p.isHomeNotice,
@@ -111,6 +122,14 @@ export async function onRequest(context) {
       collectToken: cfg ? collectTokenStatus(cfg) : { set: false, hint: '', updatedAt: null },
       pushConfigured,
       scriptUrl: new URL('/weibo.user.js', new URL(request.url).origin).toString(),
+      qq: await (async () => {
+        try {
+          const q = await resolveQqConfig(env, cfg);
+          return { enabled: q.enabled, appId: q.appId, secretConfigured: q.secretConfigured, groupNumber: q.groupNumber, groupConfigured: q.groupConfigured, pushNewPosts: q.pushNewPosts, last: await readQqLast(env) };
+        } catch (e) { return null; }
+      })(),
+      weiboCookieConfigured: !!(cfg && cfg.weibo && cfg.weibo.cookie) || !!(env && env.WEIBO_COOKIE),
+      autoCrawl: !(cfg && cfg.weibo && cfg.weibo.autoCrawl === false),
     });
   }
 
@@ -155,6 +174,20 @@ export async function onRequest(context) {
       return json({ success: true, post: serializePost(p), posts: store.posts.map(serializePost) });
     }
 
+    if (action === 'crawl') {
+      const r = await crawlWeibo(env, now, { cfg: await getAppConfig(env) });
+      return json({ success: true, result: r });
+    }
+    if (action === 'qqTest') {
+      const { tickQqPush } = await import('../_lib/qqBot.js');
+      const r = await tickQqPush(env, now, { test: true });
+      return json({ success: !!r.ok, result: r });
+    }
+    if (action === 'qqTick') {
+      const { tickQqPush } = await import('../_lib/qqBot.js');
+      const r = await tickQqPush(env, now, { force: true });
+      return json({ success: !!r.ok, result: r });
+    }
     if (action !== 'tick') return json({ success: false, error: 'unknown action: ' + action }, 400);
     const result = await tickWeiboPush(env, now, { force: true });
     return json({ success: true, result });

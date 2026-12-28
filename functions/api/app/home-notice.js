@@ -9,6 +9,7 @@
 
 import { getAppConfig } from '../_lib/appConfig.js';
 import { readWeibo, normalizePassLinks } from '../_lib/weiboStore.js';
+import { buildActivities, shortTitle } from '../_lib/activities.js';
 
 function cors() {
   return {
@@ -27,34 +28,20 @@ function beijingDate(ts) {
   } catch (e) { return ''; }
 }
 
-/** 从博文正文里取一个短标题：优先 〓…〓，其次去掉话题标签的第一行 */
-function shortTitle(text) {
-  const raw = String(text || '').replace(/\r/g, '');
-  const m = raw.match(/〓\s*([^〓]+?)\s*〓/);
-  if (m) {
-    let t = m[1].replace(/\s+/g, ' ').trim();
-    const parts = t.split(/[｜|]/).map((x) => x.trim()).filter(Boolean);
-    if (parts.length > 1 && parts[parts.length - 1].length >= 2) t = parts[parts.length - 1];
-    return t.slice(0, 30);
-  }
-  for (const line of raw.split(/\n+/)) {
-    const c = line.replace(/#[^#\s]+#?/g, ' ').replace(/\s+/g, ' ').trim();
-    if (c) return c.length > 24 ? c.slice(0, 24) + '…' : c;
-  }
-  return '官博消息';
-}
-
 export async function onRequestGet(context) {
   try {
     const cfg = await getAppConfig(context.env);
+    let activities = [];
+    try { activities = await buildActivities(context.env, Date.now(), { cfg }); } catch (e) { activities = []; }
     // 后台在微博博文上勾选的「首页近期消息」优先（只允许一条），没有再回落到人工配置
     try {
       const st = await readWeibo(context.env);
       const p = (st.posts || []).find((x) => x && x.isHomeNotice);
       if (p) {
         const title = String(p.label || '').trim() || shortTitle(p.text);
-        const ts = Number(p.targetTime) || Number(p.createdAt) || Number(st.updatedAt) || 0;
-        const date = beijingDate(ts);
+        // 带活动时间段的博文：日期取活动开始日，这样倒计时口径和活动一致
+        const ts = (p.actStart ? Date.parse(p.actStart + 'T00:00:00+08:00') : 0) || Number(p.targetTime) || Number(p.createdAt) || Number(st.updatedAt) || 0;
+        const date = p.actStart ? String(p.actStart) : beijingDate(ts);
         if (title && date) {
           return new Response(JSON.stringify({
             ok: true,
@@ -65,7 +52,11 @@ export async function onRequestGet(context) {
             url: String(p.link || ''),
             mid: String(p.mid || ''),
             source: 'weibo',
+            actStart: p.actStart || '',
+            actEnd: p.actEnd || '',
             updatedAt: (cfg && cfg._savedAt) || null,
+            activities,
+            rotateSeconds: Number(cfg && cfg.activities && cfg.activities.rotateSeconds) || 4,
           }), { headers: cors() });
         }
       }
@@ -83,6 +74,8 @@ export async function onRequestGet(context) {
       sub: enabled ? String(n.sub || '').trim() : '',
       url: enabled ? String(n.url || '').trim() : '',
       updatedAt: (cfg && cfg._savedAt) || null,
+      activities,
+      rotateSeconds: Number(cfg && cfg.activities && cfg.activities.rotateSeconds) || 4,
     }), { headers: cors() });
   } catch (e) {
     return new Response(JSON.stringify({ ok: false, enabled: false, error: String(e && e.message || e) }), {
