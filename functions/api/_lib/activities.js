@@ -171,6 +171,8 @@ export async function buildActivities(env, nowMs, opts) {
       url: '',
       // 官博截图里「置顶」标记的博文，在首页近期消息里也排最前面
       top: !!p.isTop,
+      isNew: !!p.isNew,
+      badge: p.isTop ? '置顶' : (p.isNew ? '上新' : ''),
     });
   }
 
