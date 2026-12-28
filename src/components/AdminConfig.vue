@@ -431,12 +431,12 @@
                   <input type="checkbox" v-model="config.qqBot.pushImages" />
                   <span class="slider"></span>
                 </label>
-                <span class="form-hint">文本之后按顺序逐张推图片（富媒体消息，每张占 1 条主动消息频次）。</span>
+                <span class="form-hint">文本之后只推「长图信息海报」（高/宽 ≥ 1.8），自动过滤方形商品图、日期图等装饰图；每张占 1 条主动消息频次。</span>
               </div>
               <div class="form-group">
                 <label class="form-label">每条博文最多推送图片数</label>
                 <input class="form-input" type="number" min="0" max="18" v-model.number="config.qqBot.maxImages" placeholder="9" />
-                <span class="form-hint">默认 9 张（与九宫格一致）；设 0 = 不推图，最多 18 张。</span>
+                <span class="form-hint">每条博文最多推几张长图（默认 9）；设 0 = 不推图，最多 18 张。</span>
               </div>
             </div>
             <div class="wb-admin-actions" style="margin-bottom:8px;">

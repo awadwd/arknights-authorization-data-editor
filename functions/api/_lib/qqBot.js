@@ -151,6 +151,62 @@ export async function sendQqGroupText(env, text, opts) {
   }
 }
 
+/** 仅读取图片头部字节解析宽高（新浪图床支持 Range，不整图下载）；失败返回 null */
+function parseImageSize(buf) {
+  try {
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    // PNG: 8 字节签名 + IHDR
+    if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) {
+      return { w: dv.getUint32(16), h: dv.getUint32(20) };
+    }
+    // GIF
+    if (buf.length > 10 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
+      return { w: dv.getUint16(6, true), h: dv.getUint16(8, true) };
+    }
+    // JPEG: 扫 SOF 段
+    if (buf.length > 4 && buf[0] === 0xFF && buf[1] === 0xD8) {
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xFF) { i += 1; continue; }
+        const marker = buf[i + 1];
+        if (marker === 0xFF) { i += 1; continue; }
+        if (marker === 0xD8 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { i += 2; continue; }
+        if (marker === 0xDA || marker === 0xD9) break; // 进入压缩数据，停止
+        const len = dv.getUint16(i + 2);
+        if ((marker >= 0xC0 && marker <= 0xCF) && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+          return { h: dv.getUint16(i + 5), w: dv.getUint16(i + 7) };
+        }
+        if (len < 2) break;
+        i += 2 + len;
+      }
+    }
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
+async function probeImageSize(url) {
+  try {
+    const r = await fetchWithTimeout(url, {
+      headers: {
+        Range: 'bytes=0-65535',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+        Referer: 'https://weibo.com/',
+      },
+    }, 12000);
+    if (!r.ok && r.status !== 206) return null;
+    const ab = await r.arrayBuffer();
+    return parseImageSize(new Uint8Array(ab).subarray(0, 131072));
+  } catch (e) { return null; }
+}
+
+/** 长图海报判定：高/宽 >= 1.8（实测朝陇山信息长图 2.9~20，方形商品图/日期图 1.0） */
+const LONG_IMAGE_MIN_RATIO = 1.8;
+async function isLongInfoImage(url, minRatio) {
+  const size = await probeImageSize(url);
+  if (!size || !size.w || !size.h) return false;
+  return size.h / size.w >= (minRatio || LONG_IMAGE_MIN_RATIO);
+}
+
 /**
  * 上传并发送一张群聊图片（富媒体消息）：
  *   1) POST /v2/groups/{gid}/files { file_type:1, url, srv_send_msg:false } → file_info（ttl 24h）
@@ -264,18 +320,24 @@ export async function tickQqPush(env, nowMs, opts) {
     if (r.ok) {
       post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
       dirty = true;
-      // 文本发送成功后，尽量把配图也推到群里（最多 q.maxImages 张）；图片失败不影响文本已推送的标记
+      // 文本发送成功后，只挑「长图信息海报」推图（方形商品图 / 日期图等装饰图不发）；
+      // 最多推 q.maxImages 张；图片失败不影响文本已推送的标记
       if (q.pushImages && q.maxImages > 0 && Array.isArray(post.pics) && post.pics.length) {
         let sentImgs = 0;
+        let skippedImgs = 0;
         let imgErr = '';
-        for (const u of post.pics.slice(0, q.maxImages)) {
+        for (const u of post.pics) {
+          if (sentImgs >= q.maxImages) break;
+          const isLong = await isLongInfoImage(u);
+          if (!isLong) { skippedImgs += 1; continue; }
           const ir = await sendQqGroupImage(env, u, { cfg });
           if (!ir.ok) { imgErr = ir.error || 'img_failed'; break; }
           sentImgs += 1;
-          await new Promise((res) => setTimeout(res, 350));
+          await new Promise((res) => setTimeout(res, 500));
         }
         const last = results[results.length - 1];
         last.images = sentImgs;
+        if (skippedImgs) last.imagesSkipped = skippedImgs;
         if (imgErr) last.imageError = imgErr;
       }
     } else {
