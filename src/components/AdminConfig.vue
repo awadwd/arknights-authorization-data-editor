@@ -368,7 +368,7 @@
                 <label class="form-label">微博登录 Cookie</label>
                 <input class="form-input" type="password" v-model="config.weibo.cookie"
                   :placeholder="(config.weibo.cookieConfigured || (weibo && weibo.weiboCookieConfigured)) ? '已配置（留空 = 不修改）' : '浏览器登录 weibo.com 后复制 Cookie（含 SUB=...）'" />
-                <span class="form-hint">建议改配环境变量 WEIBO_COOKIE（优先）。微博接口现在必须登录态；没配 Cookie 时自动抓取跳过，只靠油猴脚本。</span>
+                <span class="form-hint">这里填的优先、保存即生效；环境变量 WEIBO_COOKIE 仅作兜底（若环境变量里存的是过期 Cookie，填这里就会覆盖它）。没配 Cookie 时自动抓取跳过，只靠油猴脚本。</span>
               </div>
               <div class="form-group">
                 <label class="form-label">定时抓取（每 30 分钟）</label>
@@ -422,6 +422,21 @@
                   <input type="checkbox" v-model="config.qqBot.pushNewPosts" />
                   <span class="slider"></span>
                 </label>
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">同时推送配图</label>
+                <label class="switch">
+                  <input type="checkbox" v-model="config.qqBot.pushImages" />
+                  <span class="slider"></span>
+                </label>
+                <span class="form-hint">文本之后按顺序逐张推图片（富媒体消息，每张占 1 条主动消息频次）。</span>
+              </div>
+              <div class="form-group">
+                <label class="form-label">每条博文最多推送图片数</label>
+                <input class="form-input" type="number" min="0" max="18" v-model.number="config.qqBot.maxImages" placeholder="9" />
+                <span class="form-hint">默认 9 张（与九宫格一致）；设 0 = 不推图，最多 18 张。</span>
               </div>
             </div>
             <div class="wb-admin-actions" style="margin-bottom:8px;">
@@ -757,6 +772,7 @@ export default {
         },
         qqBot: {
           enabled: false, appId: '102141580', groupNumber: '1045868302', groupOpenid: '', pushNewPosts: true,
+          pushImages: true, maxImages: 9,
           ...(raw.qqBot || {}),
           appSecret: '',
           secretConfigured: !!(raw.qqBot && (raw.qqBot.secretConfigured || raw.qqBot.appSecret === '***' || raw.qqBot.appSecret)),

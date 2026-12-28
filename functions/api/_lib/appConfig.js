@@ -143,6 +143,8 @@ export const DEFAULT_CONFIG = {
     groupNumber: '1045868302',
     groupOpenid: '',
     pushNewPosts: true,
+    pushImages: true,
+    maxImages: 9,
     lastError: '',
     lastPushAt: null,
   },

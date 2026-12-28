@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // 微博网页接口现在要求登录态（游客 Cookie 只能拿到访客身份，mymblog 返回 403「请登录后使用」）。
 // 所以服务端抓取需要一条登录 Cookie：
-//   - 环境变量 WEIBO_COOKIE（优先）或后台「微博自动抓取」里填的 config.weibo.cookie
+//   - 后台「微博自动抓取」里填的 config.weibo.cookie（优先，改完保存即生效）或环境变量 WEIBO_COOKIE（兜底）
 //   - 浏览器登录 weibo.com 后从开发者工具复制请求头里的 Cookie（至少含 SUB=...）
 // 没配 Cookie 时直接 skipped，不报错；油猴脚本 public/weibo.user.js 仍是可用的采集方式。
 // 抓到后只保留：置顶 / 上新·预售·活动时间段 / 带活动时间段 的博文，再交给 mergeWeibo 入库。
@@ -22,11 +22,13 @@ const CRAWL_TIMEOUT_MS = 9000;
 function str(v) { return String(v == null ? '' : v).trim(); }
 
 export async function resolveWeiboCookie(env, cfgIn) {
-  const fromEnv = str(env && env.WEIBO_COOKIE);
-  if (fromEnv) return fromEnv;
+  // 后台配置优先：Cookie 过期频繁，后台保存后立即生效，不用改环境变量再等重新部署；
+  // 后台没填时才回退到环境变量 WEIBO_COOKIE（兼容旧部署）。
   let cfg = cfgIn;
   if (!cfg) { try { cfg = await getAppConfig(env); } catch (e) { cfg = null; } }
-  return str(cfg && cfg.weibo && cfg.weibo.cookie);
+  const fromCfg = str(cfg && cfg.weibo && cfg.weibo.cookie);
+  if (fromCfg) return fromCfg;
+  return str(env && env.WEIBO_COOKIE);
 }
 
 function stripHtml(s) {

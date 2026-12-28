@@ -92,7 +92,7 @@
 ## 微博自动抓取 + QQ 机器人（2026-12-28）
 
 - 微博网页接口（`weibo.com/ajax/statuses/mymblog`）现在必须登录态：后台「微博 → 自动抓取」填 Cookie
-  （或环境变量 `WEIBO_COOKIE`，优先）后，`.github/workflows/weibo-push.yml` 每 30 分钟先调
+  （**后台优先、保存即生效**；环境变量 `WEIBO_COOKIE` 仅作兜底）后，`.github/workflows/weibo-push.yml` 每 30 分钟先调
   `POST /api/weibo/crawl`（带 `X-Sync-Token`）再调 `/api/weibo/push`；没配 Cookie 时 `crawl` 返回 `skipped:no-cookie`。
   油猴脚本 `public/weibo.user.js` 仍可用。
 - QQ 机器人（官方 API，`functions/api/_lib/qqBot.js`）：
@@ -102,5 +102,7 @@
     发群消息：`POST https://api.sgroup.qq.com/v2/groups/{group_openid}/messages`。
   - 触发：采集/抓取入库后 `tickQqPush()` 推 24 小时内新出现且 `isNew` 或带活动时间段的博文（每条只推一次，
     标记 `notified.qq`）；也可在后台点「发一条测试消息 / 立即推送未推送博文」，或 `POST /api/weibo/qq {action}`。
+  - 配图：文本发送成功后把 `post.pics` 逐张上传并发送富媒体消息（`/v2/groups/{gid}/files` → `msg_type=7`），
+    默认最多 9 张（`qqBot.maxImages`，0=关闭，最多 18），每张占 1 条主动消息频次；图片失败不影响文本已推标记。
   - 注意：QQ 开放平台要求调用出口 IP 在白名单内（否则 `code 11298`），需把 Cloudflare 出口 IP 加白；
     群主动消息受平台策略限制，若要求被动回复需带 `msg_id`。

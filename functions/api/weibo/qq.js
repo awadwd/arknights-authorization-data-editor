@@ -25,6 +25,8 @@ export async function onRequest(context) {
       groupNumber: q.groupNumber,
       groupConfigured: q.groupConfigured,
       pushNewPosts: q.pushNewPosts,
+      pushImages: q.pushImages,
+      maxImages: q.maxImages,
       last: await readQqLast(env),
     });
   }

@@ -34,6 +34,7 @@ export async function resolveQqConfig(env, cfgIn) {
   if (!cfg) { try { cfg = await getAppConfig(env); } catch (e) { cfg = null; } }
   const q = (cfg && cfg.qqBot) || {};
   const appSecret = str(env && env.QQ_BOT_APP_SECRET) || str(q.appSecret);
+  const maxRaw = Number(q.maxImages);
   return {
     enabled: !!q.enabled,
     appId: str(q.appId) || str(env && env.QQ_BOT_APP_ID) || '102141580',
@@ -41,6 +42,9 @@ export async function resolveQqConfig(env, cfgIn) {
     groupOpenid: str(q.groupOpenid),
     groupNumber: str(q.groupNumber) || '1045868302',
     pushNewPosts: q.pushNewPosts !== false,
+    // 配图推送：默认开，最多 9 张（与微博九宫格习惯一致）；设 0 可完全关闭富媒体推送
+    pushImages: q.pushImages !== false,
+    maxImages: Number.isFinite(maxRaw) && maxRaw >= 0 ? Math.min(18, Math.floor(maxRaw)) : 9,
     secretConfigured: !!appSecret,
     groupConfigured: !!str(q.groupOpenid),
   };
@@ -147,6 +151,68 @@ export async function sendQqGroupText(env, text, opts) {
   }
 }
 
+/**
+ * 上传并发送一张群聊图片（富媒体消息）：
+ *   1) POST /v2/groups/{gid}/files { file_type:1, url, srv_send_msg:false } → file_info（ttl 24h）
+ *   2) POST /v2/groups/{gid}/messages { msg_type:7, media:{ file_info } }
+ * 每张图片占用 1 条主动消息频次（群维度 20/qpm、1000/天）。
+ */
+export async function sendQqGroupImage(env, imageUrl, opts) {
+  const o = opts || {};
+  const q = await resolveQqConfig(env, o.cfg);
+  if (!q.enabled) return { ok: false, error: 'disabled' };
+  if (!q.appSecret) return { ok: false, error: 'missing_app_secret' };
+  if (!q.groupOpenid) return { ok: false, error: 'missing_group_openid' };
+  const src = str(imageUrl);
+  if (!/^https?:\/\//i.test(src)) return { ok: false, error: 'bad_image_url' };
+  const tk = await getQqAccessToken(env, q, !!o.forceToken);
+  if (!tk.token) { await recordLast(env, { ok: false, error: tk.error }); return { ok: false, error: tk.error }; }
+  const gid = encodeURIComponent(q.groupOpenid);
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `QQBot ${tk.token}`,
+    'X-Union-Appid': q.appId,
+  };
+  try {
+    // 1) 上传图片（由平台按 URL 下载转存）
+    const upRes = await fetchWithTimeout(`${API_BASE}/v2/groups/${gid}/files`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ file_type: 1, url: src, srv_send_msg: false }),
+    }, 20000);
+    const upRaw = await upRes.text();
+    let up = null;
+    try { up = JSON.parse(upRaw); } catch (e) { up = null; }
+    const fileInfo = up && up.file_info;
+    if (!upRes.ok || !fileInfo) {
+      const err = `img_upload_failed:${upRes.status}:${String(upRaw).slice(0, 160)}`;
+      await recordLast(env, { ok: false, error: err });
+      return { ok: false, error: err };
+    }
+    // 2) 发送富媒体消息
+    const body = { msg_type: 7, media: { file_info: fileInfo }, msg_seq: Math.floor(Math.random() * 1000000) };
+    const r = await fetchWithTimeout(`${API_BASE}/v2/groups/${gid}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    }, REQUEST_TIMEOUT_MS);
+    const raw = await r.text();
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { data = null; }
+    if (r.ok && !(data && data.code && Number(data.code) !== 0)) {
+      await recordLast(env, { ok: true, groupOpenid: q.groupOpenid, id: (data && data.id) || '', image: true });
+      return { ok: true, id: (data && data.id) || '' };
+    }
+    const err = `img_send_failed:${r.status}:${String(raw).slice(0, 160)}`;
+    await recordLast(env, { ok: false, error: err });
+    return { ok: false, error: err };
+  } catch (e) {
+    const err = 'img_network:' + String((e && e.message) || e).slice(0, 120);
+    await recordLast(env, { ok: false, error: err });
+    return { ok: false, error: err };
+  }
+}
+
 /** 组装一条朝陇山博文的推送文本 */
 export function formatWeiboForQq(post) {
   const t = String((post && post.text) || '').replace(/\r/g, '');
@@ -198,6 +264,20 @@ export async function tickQqPush(env, nowMs, opts) {
     if (r.ok) {
       post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
       dirty = true;
+      // 文本发送成功后，尽量把配图也推到群里（最多 q.maxImages 张）；图片失败不影响文本已推送的标记
+      if (q.pushImages && q.maxImages > 0 && Array.isArray(post.pics) && post.pics.length) {
+        let sentImgs = 0;
+        let imgErr = '';
+        for (const u of post.pics.slice(0, q.maxImages)) {
+          const ir = await sendQqGroupImage(env, u, { cfg });
+          if (!ir.ok) { imgErr = ir.error || 'img_failed'; break; }
+          sentImgs += 1;
+          await new Promise((res) => setTimeout(res, 350));
+        }
+        const last = results[results.length - 1];
+        last.images = sentImgs;
+        if (imgErr) last.imageError = imgErr;
+      }
     } else {
       // 配置/网络类错误：本轮停手，下次再试（避免刷接口）
       throttled = true;
@@ -207,4 +287,4 @@ export async function tickQqPush(env, nowMs, opts) {
   return { ok: results.every((r) => r.ok), sent: results.filter((r) => r.ok).length, results, error: results.find((r) => !r.ok) ? results.find((r) => !r.ok).error : '' };
 }
 
-export default { tickQqPush, sendQqGroupText, formatWeiboForQq, resolveQqConfig, getQqAccessToken, readQqLast };
+export default { tickQqPush, sendQqGroupText, sendQqGroupImage, formatWeiboForQq, resolveQqConfig, getQqAccessToken, readQqLast };
