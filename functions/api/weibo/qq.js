@@ -42,9 +42,9 @@ export async function onRequest(context) {
   }
   const auth = await verifySyncRequest(request, env);
   if (!auth || !auth.isOwner) return json({ ok: false, error: 'unauthorized' }, 401);
-  if (action === 'test_posts' || action === 'markdown_test') {
+  if (action === 'test_posts' || action === 'markdown_test' || action === 'card_test') {
     const mids = Array.isArray(body && body.mids) ? body.mids : undefined;
-    const result = await tickQqPushTest(env, Date.now(), { count: Number(body && body.count) || 2, mids, markdown: action === 'markdown_test' });
+    const result = await tickQqPushTest(env, Date.now(), { count: Number(body && body.count) || 2, mids, markdown: action === 'markdown_test', card: action === 'card_test' });
     return json(result, 200);
   }
   const result = await tickQqPush(env, Date.now(), { force: true });

@@ -315,6 +315,77 @@ export async function sendQqGroupMarkdown(env, markdown, opts) {
 }
 
 /**
+ * 发一条群「图文卡片」消息（msg_type 8, card.type='tuwen'）：标题 + 描述(≤200字) + 封面图 + 跳转链接。
+ * 展示成一张可点击的卡片，相当于「折叠摘要」，点开跳链接；无需申请模板。
+ */
+export async function sendQqGroupCard(env, card, opts) {
+  const o = opts || {};
+  const q = await resolveQqConfig(env, o.cfg);
+  if (!q.enabled) return { ok: false, error: 'disabled' };
+  if (!q.appSecret) return { ok: false, error: 'missing_app_secret' };
+  if (!q.groupOpenid) return { ok: false, error: 'missing_group_openid' };
+  const c = card || {};
+  const content = {
+    title: str(c.title).slice(0, 50),
+    description: str(c.description).slice(0, 200),
+    url: str(c.url).slice(0, 1024),
+    pic_url: str(c.picUrl).slice(0, 1024),
+  };
+  if (!content.title || !content.description || !content.url || !content.pic_url) return { ok: false, error: 'card_fields_missing' };
+  if (!/^https:\/\//.test(content.url) || !/^https:\/\//.test(content.pic_url)) return { ok: false, error: 'card_url_must_be_https' };
+  const tk = await getQqAccessToken(env, q, !!o.forceToken);
+  if (!tk.token) { await recordLast(env, { ok: false, error: tk.error }); return { ok: false, error: tk.error }; }
+  const body = { msg_type: 8, card: { type: 'tuwen', content }, msg_seq: Math.floor(Math.random() * 1000000) };
+  if (o.msgId) { body.msg_id = str(o.msgId); body.msg_seq = 1; }
+  const url = `${API_BASE}/v2/groups/${encodeURIComponent(q.groupOpenid)}/messages`;
+  try {
+    const r = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `QQBot ${tk.token}`,
+        'X-Union-Appid': q.appId,
+      },
+      body: JSON.stringify(body),
+    }, REQUEST_TIMEOUT_MS);
+    const raw = await r.text();
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { data = null; }
+    if (r.ok && !(data && data.code && Number(data.code) !== 0)) {
+      await recordLast(env, { ok: true, groupOpenid: q.groupOpenid, id: (data && data.id) || '', card: true });
+      return { ok: true, id: (data && data.id) || '' };
+    }
+    const err = `card_send_failed:${r.status}:${String(raw).slice(0, 200)}`;
+    await recordLast(env, { ok: false, error: err });
+    return { ok: false, error: err };
+  } catch (e) {
+    const err = 'card_network:' + String((e && e.message) || e).slice(0, 120);
+    await recordLast(env, { ok: false, error: err });
+    return { ok: false, error: err };
+  }
+}
+
+/** 由一条博文生成图文卡片内容（标题取 label/首行，描述取正文前 200 字，封面取第一张图） */
+export function buildWeiboCard(post) {
+  const t = String((post && post.text) || '').replace(/\r/g, '').replace(/#[^#\n]{1,40}#/g, '').replace(/[ \t]+\n/g, '\n').trim();
+  let title = str(post && post.label);
+  let rest = t;
+  if (!title) {
+    const first = str(t.split('\n')[0]);
+    if (first && first.length <= 36) { title = first; rest = t.split('\n').slice(1).join('\n').trim(); }
+  }
+  if (!title) title = '【朝陇山新动态】';
+  title = `【朝陇山】${title}`.slice(0, 50);
+  const desc = rest.replace(/\n{2,}/g, '\n').replace(/\n/g, ' ').trim().slice(0, 200);
+  const pics = Array.isArray(post && post.pics) ? post.pics : [];
+  // 封面优先取末尾那张（朝陇山博文常把九宫格方图排前面、长图信息海报排后面）
+  const pic = pics.length ? str(pics[pics.length - 1]) : '';
+  const picUrl = /^https:\/\//.test(pic) ? pic : 'https://weibo.com/favicon.ico';
+  const link = str(post && post.link) || 'https://weibo.com/u/6441489862';
+  return { title, description: desc || '点击查看详情', url: link, picUrl };
+}
+
+/**
  * 组装一条「文字+配图」的 Markdown 消息（同一条气泡内图文混排，对应 QQ 机器人 msg_type 2）。
  * QQ Markdown 图片语法必须带尺寸 `![alt #宽px #高px](url)`：
  *   - 不写尺寸：安卓端直接降级成 "[alt]" 文字，桌面端按默认宽度压成一条细长条（实测踩过）；
@@ -584,6 +655,14 @@ export async function tickQqPushTest(env, nowMs, opts) {
     const post = picked[i];
     const label = (post.label || post.mblogid || post.mid || '') + '';
     const testNote = `这是测试推送（第 ${i + 1}/${picked.length} 篇），非正式上新通知`;
+    if (o.card) {
+      const card = buildWeiboCard(post);
+      const cr = await sendQqGroupCard(env, card, { cfg });
+      results.push({ mid: post.mid, mblogid: post.mblogid, mode: 'card', ok: !!cr.ok, error: cr.error || '', card });
+      if (!cr.ok) break;
+      if (i < picked.length - 1) await new Promise((res) => setTimeout(res, 800));
+      continue;
+    }
     if (o.markdown) {
       const md = await buildWeiboMarkdown(post, q, { test: true, testNote });
       const mr = await sendQqGroupMarkdown(env, md.content, { cfg });
@@ -614,4 +693,4 @@ export async function tickQqPushTest(env, nowMs, opts) {
   return { ok: results.every((r) => r.ok), test: true, sent: results.filter((r) => r.ok).length, results };
 }
 
-export default { tickQqPush, tickQqPushTest, sendQqGroupText, sendQqGroupImage, sendQqGroupMarkdown, buildWeiboMarkdown, formatWeiboForQq, splitQqText, resolveQqConfig, getQqAccessToken, readQqLast, isQqPushWorthy };
+export default { tickQqPush, tickQqPushTest, sendQqGroupText, sendQqGroupImage, sendQqGroupMarkdown, sendQqGroupCard, buildWeiboCard, buildWeiboMarkdown, formatWeiboForQq, splitQqText, resolveQqConfig, getQqAccessToken, readQqLast, isQqPushWorthy };
