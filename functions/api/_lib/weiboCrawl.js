@@ -9,7 +9,7 @@
 // 注意 Cookie 等同于账号登录态：只存 KV，不下发任何客户端接口，也不写进仓库。
 
 import { getAppConfig } from './appConfig.js';
-import { mergeWeibo } from './weiboStore.js';
+import { mergeWeibo, readWeibo } from './weiboStore.js';
 import { detectActivityRange } from './weiboTime.js';
 import { tickWeiboPush } from './weiboPush.js';
 import { tickQqPush } from './qqBot.js';
@@ -237,6 +237,25 @@ export async function crawlWeibo(env, nowMs, opts) {
   const diag = o.diag ? [] : null;
   const longTexts = await collectLongTexts(list, cookie, diag);
   const posts = mapMymblogList(list, now, longTexts);
+  // 补修历史入库时被截断的旧博文：它们可能已不在第 1 页里，按 mblogid 单独拉一次全文
+  try {
+    const oldStore = await readWeibo(env);
+    let fixed = 0;
+    for (const sp of (oldStore.posts || [])) {
+      if (fixed >= 5) break;
+      if (!sp || !sp.mblogid || !sp.text) continue;
+      if (posts.some((p) => p.mblogid === sp.mblogid || p.mid === sp.mid)) continue;
+      const t = str(sp.text);
+      // 疑似被截断：120 字以上且结尾不是句末标点（常见是「※ 抽奖结果」这种半截话）
+      if (t.length < 120 || /[。！？!?】」”"）)~]$/.test(t)) continue;
+      const full = await fetchLongText(sp.mblogid, str(sp.mid), cookie);
+      if (full && full.length > t.length) {
+        posts.push(Object.assign({}, sp, { text: full }));
+        fixed += 1;
+        if (diag) diag.push({ id: sp.mblogid, repaired: true, from: t.length, to: full.length });
+      }
+    }
+  } catch (e) { /* 补修失败不影响正常抓取 */ }
   const { store, stats } = await mergeWeibo(env, { posts }, now, { noticeCode: o.noticeCode || '' });
   let push = null, qq = null;
   try { push = await tickWeiboPush(env, now); } catch (e) { push = null; }
