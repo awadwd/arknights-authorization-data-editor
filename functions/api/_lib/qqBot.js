@@ -456,6 +456,8 @@ export async function buildWeiboMarkdown(post, q, opts) {
   if (rows.length) {
     lines.push('');
     for (const row of rows) lines.push(row.map((p) => `![图 #${p.w}px #${p.h}px](${p.url})`).join(''));
+    // 气泡里的内联图点开只能单张看，不能左右滑；补一行原图链接，想逐张看大图可直接点
+    if (raw.length > 1) lines.push('原图：' + raw.map((im, i) => `[${i + 1}](${im.url})`).join(' · '));
   }
   lines.push('');
   lines.push(`🔗 [查看微博原文](${link})`);
