@@ -319,13 +319,14 @@ export async function sendQqGroupMarkdown(env, markdown, opts) {
  * QQ Markdown 图片语法必须带尺寸 `![alt #宽px #高px](url)`：
  *   - 不写尺寸：安卓端直接降级成 "[alt]" 文字，桌面端按默认宽度压成一条细长条（实测踩过）；
  *   - 所以按真实像素等比缩放成 displayW × (displayW*h/w) 写进语法。
- * 朝陇山的长图情报海报动辄 8000~16000px 高（高/宽 5~20），全塞进气泡会拉成几十屏，故分两类：
- *   - 高/宽 1.8 ~ 3.0：内联进同一条 Markdown 气泡；
- *   - 高/宽 > 3.0：不内联，返回在 deferred 里，由调用方紧跟气泡单独发图片消息（客户端按长图正常展示）；
+ * 朝陇山的长图情报海报动辄 8000~16000px 高（高/宽 5~20），全用 300px 宽塞进气泡会拉成十几屏，
+ * 故按真实宽高比自适应缩：宽 = min(300, 1500/ratio)，但不小于 120px（保证还看得清）。
+ *   - 高/宽 >= 1.8：全部内联进同一条 Markdown 气泡（用户要求图文必须在同一气泡里）；
  *   - 高/宽 < 1.8：方形商品图/九宫格拼图块，不发。
  */
 const INLINE_IMG_W = 300;
-const INLINE_MAX_RATIO = 3.0;
+const INLINE_MAX_H = 1500;
+const INLINE_MIN_W = 120;
 export async function buildWeiboMarkdown(post, q, opts) {
   const o = opts || {};
   let body = String((post && post.text) || '').replace(/\r/g, '')
@@ -353,11 +354,9 @@ export async function buildWeiboMarkdown(post, q, opts) {
       if (!size || !size.w || !size.h) continue;
       const ratio = size.h / size.w;
       if (ratio < LONG_IMAGE_MIN_RATIO) continue;
-      if (ratio <= INLINE_MAX_RATIO) {
-        inline.push({ url: u, w: INLINE_IMG_W, h: Math.round(INLINE_IMG_W * size.h / size.w) });
-      } else {
-        deferred.push(u);
-      }
+      // 自适应宽：按目标高度上限收窄，超长图不至于把气泡拉成几十屏；不低于 120px
+      const w = Math.max(INLINE_MIN_W, Math.min(INLINE_IMG_W, Math.round(INLINE_MAX_H / ratio), size.w));
+      inline.push({ url: u, w, h: Math.round(w * size.h / size.w) });
     }
   }
   const lines = [];
