@@ -390,14 +390,33 @@ export function buildWeiboCard(post) {
  * QQ Markdown 图片语法必须带尺寸 `![alt #宽px #高px](url)`：
  *   - 不写尺寸：安卓端直接降级成 "[alt]" 文字，桌面端按默认宽度压成一条细长条（实测踩过）；
  *   - 所以按真实像素等比缩放成 displayW × (displayW*h/w) 写进语法。
- * 朝陇山的长图情报海报动辄 8000~16000px 高（高/宽 5~20），全用 300px 宽塞进气泡会拉成十几屏，
- * 故按真实宽高比自适应缩：宽 = min(300, 1500/ratio)，但不小于 120px（保证还看得清）。
+ * 朝陇山的长图情报海报动辄 8000~16000px 高（高/宽 5~20）。
+ * 排版：长图按**行**排（最多 4 张一行、顶部对齐），同一行内统一显示高度 H、宽度按各自宽高比算，
+ * 只要这一行总宽不超过气泡宽度（330px），就不会把消息拉成几十屏；图多时自动换行。
  *   - 高/宽 >= 1.8：全部内联进同一条 Markdown 气泡（用户要求图文必须在同一气泡里）；
  *   - 高/宽 < 1.8：方形商品图/九宫格拼图块，不发。
  */
 const INLINE_IMG_W = 300;
-const INLINE_MAX_H = 1500;
-const INLINE_MIN_W = 120;
+const INLINE_MAX_H = 900;
+const ROW_MAX_W = 330;
+const ROW_MAX_IMGS = 4;
+/** 把内联长图按行排版：每行最多 4 张，同高不同宽（等比），行内总宽不超过 ROW_MAX_W */
+export function layoutImageRows(imgs) {
+  const rows = [];
+  for (let i = 0; i < imgs.length; i += ROW_MAX_IMGS) {
+    const chunk = imgs.slice(i, i + ROW_MAX_IMGS);
+    let sumInv = 0;
+    for (const im of chunk) sumInv += im.w / im.h;
+    const maxH = chunk.length === 1 ? Math.min(INLINE_MAX_H, INLINE_IMG_W * chunk[0].h / chunk[0].w) : ROW_MAX_W / sumInv;
+    const H = Math.max(120, Math.min(INLINE_MAX_H, maxH));
+    const row = chunk.map((im) => {
+      const w = Math.max(1, Math.round(H * im.w / im.h));
+      return { url: im.url, w, h: Math.round(w * im.h / im.w) };
+    });
+    rows.push(row);
+  }
+  return rows;
+}
 export async function buildWeiboMarkdown(post, q, opts) {
   const o = opts || {};
   let body = String((post && post.text) || '').replace(/\r/g, '')
@@ -416,33 +435,31 @@ export async function buildWeiboMarkdown(post, q, opts) {
     }
   }
   const link = str(post && post.link) || 'https://weibo.com/u/6441489862';
-  const inline = [];
+  const raw = [];
   const deferred = [];
   if (q && q.pushImages && q.maxImages > 0 && Array.isArray(post && post.pics)) {
     for (const u of post.pics) {
-      if (inline.length + deferred.length >= q.maxImages) break;
+      if (raw.length >= q.maxImages) break;
       const size = await probeImageSize(u);
       if (!size || !size.w || !size.h) continue;
-      const ratio = size.h / size.w;
-      if (ratio < LONG_IMAGE_MIN_RATIO) continue;
-      // 自适应宽：按目标高度上限收窄，超长图不至于把气泡拉成几十屏；不低于 120px
-      const w = Math.max(INLINE_MIN_W, Math.min(INLINE_IMG_W, Math.round(INLINE_MAX_H / ratio), size.w));
-      inline.push({ url: u, w, h: Math.round(w * size.h / size.w) });
+      if (size.h / size.w < LONG_IMAGE_MIN_RATIO) continue;
+      raw.push({ url: u, w: size.w, h: size.h });
     }
   }
+  const rows = layoutImageRows(raw);
   const lines = [];
   if (o.test) lines.push(`> 【测试】${o.testNote || '非正式上新通知'}`);
   lines.push(`### ${title}`);
   lines.push('');
   lines.push(body);
   if (post && post.actStart) { lines.push(''); lines.push(`**活动时间：** ${post.actStart} ~ ${post.actEnd || post.actStart}`); }
-  if (inline.length) {
+  if (rows.length) {
     lines.push('');
-    for (const p of inline) lines.push(`![图片 #${p.w}px #${p.h}px](${p.url})`);
+    for (const row of rows) lines.push(row.map((p) => `![图 #${p.w}px #${p.h}px](${p.url})`).join(''));
   }
   lines.push('');
   lines.push(`🔗 [查看微博原文](${link})`);
-  return { content: lines.join('\n'), images: inline.length, deferred };
+  return { content: lines.join('\n'), images: raw.length, deferred };
 }
 
 /** 组装一条朝陇山博文的推送文本（完整正文，不再截断；太长由 splitQqText 分条发） */
