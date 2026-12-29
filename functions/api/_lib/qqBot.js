@@ -269,15 +269,66 @@ export async function sendQqGroupImage(env, imageUrl, opts) {
   }
 }
 
-/** 组装一条朝陇山博文的推送文本 */
-export function formatWeiboForQq(post) {
+/** 组装一条朝陇山博文的推送文本（完整正文，不再截断；太长由 splitQqText 分条发） */
+export function formatWeiboForQq(post, opts) {
+  const o = opts || {};
   const t = String((post && post.text) || '').replace(/\r/g, '');
   const act = post && post.actStart ? `\n活动时间：${post.actStart} ~ ${post.actEnd || post.actStart}` : '';
-  let body = t.replace(/#[^#\n]{1,40}#/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const body = t.replace(/#[^#\n]{1,40}#/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   const title = str(post && post.label) || '';
-  if (body.length > 420) body = body.slice(0, 420) + '…';
   const link = str(post && post.link) || 'https://weibo.com/u/6441489862';
-  return `${title ? '【朝陇山】' + title + '\n' : '【朝陇山新动态】\n'}${body}${act}\n${link}`.slice(0, 1100);
+  const head = (o.test ? '【测试】' + (o.testNote || '以下为测试推送，非正式上新通知（本条为测试内容）') + '\n' : '')
+    + (title ? '【朝陇山】' + title + '\n' : '【朝陇山新动态】\n');
+  return `${head}${body}${act}\n${link}`;
+}
+
+/** 按段落把长文本切成长度 <= lim 的多条消息；多条时每条带（i/n）前缀 */
+export function splitQqText(text, lim) {
+  const max = lim || 1000;
+  const s = str(text);
+  if (!s) return [];
+  if (s.length <= max) return [s];
+  const raw = [];
+  let rest = s;
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf('\n', max);
+    if (cut < Math.floor(max * 0.5)) cut = max;
+    raw.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) raw.push(rest);
+  return raw.map((p, i) => `（${i + 1}/${raw.length}）\n${p}`);
+}
+
+/** 发一条博文的完整文字：过长时自动分条顺序发送（每条都带序号），返回 { ok, parts } */
+async function sendQqPostText(env, text, opts) {
+  const o = opts || {};
+  const parts = splitQqText(text, o.maxLen || 1000);
+  const sent = [];
+  for (const part of parts) {
+    const r = await sendQqGroupText(env, part, { cfg: o.cfg });
+    sent.push({ ok: !!r.ok, error: r.error || '' });
+    if (!r.ok) return { ok: false, error: r.error || 'text_failed', parts: sent };
+    if (parts.length > 1) await new Promise((res) => setTimeout(res, 600));
+  }
+  return { ok: true, parts: sent };
+}
+
+async function sendQqPostImages(env, post, q, opts) {
+  const o = opts || {};
+  const out = { images: 0, imagesSkipped: 0, imageError: '' };
+  if (!(q.pushImages && q.maxImages > 0)) return out;
+  if (!Array.isArray(post && post.pics) || !post.pics.length) return out;
+  for (const u of post.pics) {
+    if (out.images >= q.maxImages) break;
+    const isLong = await isLongInfoImage(u);
+    if (!isLong) { out.imagesSkipped += 1; continue; }
+    const ir = await sendQqGroupImage(env, u, { cfg: o.cfg });
+    if (!ir.ok) { out.imageError = ir.error || 'image_failed'; break; }
+    out.images += 1;
+    await new Promise((res) => setTimeout(res, 500));
+  }
+  return out;
 }
 
 /** 只有「置顶」或「上新 / 新品预售」类博文才值得推到群里；实物展示、抽奖结果、补款、周记表等一律不推 */
@@ -337,7 +388,7 @@ export async function tickQqPush(env, nowMs, opts) {
       dirty = true;
       continue;
     }
-    const r = await sendQqGroupText(env, formatWeiboForQq(post), { cfg });
+    const r = await sendQqPostText(env, formatWeiboForQq(post), { cfg });
     results.push({ mid: post.mid, ok: !!r.ok, error: r.error || '' });
     if (r.ok) {
       post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
@@ -345,25 +396,13 @@ export async function tickQqPush(env, nowMs, opts) {
       // 发完文本立刻把 notified.qq 写进 KV（不等配图发完）：否则推图耗时长，并发 tick 会重复发
       try { await writeWeibo(env, store); dirty = false; } catch (e) { /* 留到最后再写 */ }
       // 文本发送成功后，只挑「长图信息海报」推图（方形商品图 / 日期图等装饰图不发）；
-      // 最多推 q.maxImages 张；图片失败不影响文本已推送的标记
-      if (q.pushImages && q.maxImages > 0 && Array.isArray(post.pics) && post.pics.length) {
-        let sentImgs = 0;
-        let skippedImgs = 0;
-        let imgErr = '';
-        for (const u of post.pics) {
-          if (sentImgs >= q.maxImages) break;
-          const isLong = await isLongInfoImage(u);
-          if (!isLong) { skippedImgs += 1; continue; }
-          const ir = await sendQqGroupImage(env, u, { cfg });
-          if (!ir.ok) { imgErr = ir.error || 'img_failed'; break; }
-          sentImgs += 1;
-          await new Promise((res) => setTimeout(res, 500));
-        }
-        const last = results[results.length - 1];
-        last.images = sentImgs;
-        if (skippedImgs) last.imagesSkipped = skippedImgs;
-        if (imgErr) last.imageError = imgErr;
-      }
+      // 这一篇的图发完才轮到下一篇的文字，保证文字和图片按博文成组
+      const imgs = await sendQqPostImages(env, post, q, { cfg });
+      const last = results[results.length - 1];
+      last.images = imgs.images;
+      if (imgs.imagesSkipped) last.imagesSkipped = imgs.imagesSkipped;
+      if (imgs.imageError) last.imageError = imgs.imageError;
+      if (post !== store.posts[store.posts.length - 1]) await new Promise((res) => setTimeout(res, 600));
     } else {
       // 配置/网络类错误：本轮停手，下次再试（避免刷接口）
       throttled = true;
@@ -376,4 +415,58 @@ export async function tickQqPush(env, nowMs, opts) {
   }
 }
 
-export default { tickQqPush, sendQqGroupText, sendQqGroupImage, formatWeiboForQq, resolveQqConfig, getQqAccessToken, readQqLast, isQqPushWorthy };
+/**
+ * 测试推送：只挑 count 篇（默认 2）可推送博文，每篇按「完整文字（可多条）→ 该篇长图」成组顺序发送，
+ * 文字带【测试】开头说明；不修改 notified 状态，不影响正式推送去重。
+ * opts: { count, mids }
+ */
+export async function tickQqPushTest(env, nowMs, opts) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const o = opts || {};
+  const count = Math.min(Math.max(Math.floor(Number(o.count) || 2), 1), 5);
+  let cfg = null;
+  try { cfg = await getAppConfig(env); } catch (e) { cfg = null; }
+  const q = await resolveQqConfig(env, cfg);
+  if (!q.enabled) return { ok: false, error: 'disabled', sent: 0, results: [] };
+  if (!q.appSecret) return { ok: false, error: 'missing_app_secret', sent: 0, results: [] };
+  if (!q.groupOpenid) return { ok: false, error: 'missing_group_openid', sent: 0, results: [] };
+  const store = await readWeibo(env);
+  const all = (store.posts || []).filter((p) => p && p.text);
+  let picked = [];
+  if (Array.isArray(o.mids) && o.mids.length) {
+    const want = o.mids.map((x) => String(x));
+    picked = want.map((id) => all.find((p) => p.mblogid === id || p.mid === id)).filter(Boolean);
+  } else {
+    const worth = all.filter((p) => isQqPushWorthy(p));
+    const withPics = worth.filter((p) => Array.isArray(p.pics) && p.pics.length);
+    const byTime = (a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
+    picked = withPics.sort(byTime).slice(0, count);
+    if (picked.length < count) {
+      for (const p of worth.sort(byTime)) {
+        if (picked.length >= count) break;
+        if (!picked.includes(p)) picked.push(p);
+      }
+    }
+  }
+  picked = picked.slice(0, count);
+  const results = [];
+  for (let i = 0; i < picked.length; i++) {
+    const post = picked[i];
+    const label = (post.label || post.mblogid || post.mid || '') + '';
+    const text = formatWeiboForQq(post, { test: true, testNote: `这是测试推送（第 ${i + 1}/${picked.length} 篇），非正式上新通知` });
+    const r = await sendQqPostText(env, text, { cfg });
+    const row = { mid: post.mid, mblogid: post.mblogid, ok: !!r.ok, error: r.error || '', textLen: String(post.text || '').length, textParts: (r.parts || []).length };
+    if (r.ok) {
+      const imgs = await sendQqPostImages(env, post, q, { cfg });
+      row.images = imgs.images;
+      if (imgs.imagesSkipped) row.imagesSkipped = imgs.imagesSkipped;
+      if (imgs.imageError) row.imageError = imgs.imageError;
+    }
+    results.push(row);
+    if (!r.ok) break;
+    if (i < picked.length - 1) await new Promise((res) => setTimeout(res, 800));
+  }
+  return { ok: results.every((r) => r.ok), test: true, sent: results.filter((r) => r.ok).length, results };
+}
+
+export default { tickQqPush, tickQqPushTest, sendQqGroupText, sendQqGroupImage, formatWeiboForQq, splitQqText, resolveQqConfig, getQqAccessToken, readQqLast, isQqPushWorthy };

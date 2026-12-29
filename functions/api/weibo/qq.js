@@ -4,7 +4,7 @@
 //          { action:'tick' }  立刻检查并推送未推过的博文（X-Sync-Token 或 owner）
 import { verifyRequest } from '../_lib/auth.js';
 import { verifySyncRequest, syncCors } from '../_lib/syncAuth.js';
-import { resolveQqConfig, readQqLast, tickQqPush, sendQqGroupText } from '../_lib/qqBot.js';
+import { resolveQqConfig, readQqLast, tickQqPush, tickQqPushTest, sendQqGroupText } from '../_lib/qqBot.js';
 
 function json(data, status) {
   return new Response(JSON.stringify(data), { status: status || 200, headers: syncCors('GET, POST, OPTIONS') });
@@ -42,6 +42,11 @@ export async function onRequest(context) {
   }
   const auth = await verifySyncRequest(request, env);
   if (!auth || !auth.isOwner) return json({ ok: false, error: 'unauthorized' }, 401);
+  if (action === 'test_posts') {
+    const mids = Array.isArray(body && body.mids) ? body.mids : undefined;
+    const result = await tickQqPushTest(env, Date.now(), { count: Number(body && body.count) || 2, mids });
+    return json(result, 200);
+  }
   const result = await tickQqPush(env, Date.now(), { force: true });
   return json(result, 200);
 }
