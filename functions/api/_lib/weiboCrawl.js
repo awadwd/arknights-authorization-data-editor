@@ -133,8 +133,8 @@ function weiboHeaders(cookie) {
   };
 }
 
-/** 取单条长文全文（mymblog 的 text/text_raw 对长博文只给前 ~140 字） */
-async function fetchLongText(id, cookie) {
+/** 用单个 id 调一次长文接口 */
+async function fetchLongTextById(id, cookie) {
   if (!id) return '';
   try {
     const r = await fetchWithTimeout(`https://weibo.com/ajax/statuses/longtext?id=${encodeURIComponent(id)}`, {
@@ -148,6 +148,18 @@ async function fetchLongText(id, cookie) {
   } catch (e) {
     return '';
   }
+}
+
+/** 取单条长文全文：mblogid 与数字 mid 都试一遍（不同接口对 id 的接受度不一样） */
+async function fetchLongText(mblogid, mid, cookie) {
+  const ids = [];
+  if (mblogid) ids.push(mblogid);
+  if (mid && mid !== mblogid) ids.push(mid);
+  for (const id of ids) {
+    const full = await fetchLongTextById(id, cookie);
+    if (full) return full;
+  }
+  return '';
 }
 
 function isLongItem(item) {
@@ -167,12 +179,14 @@ async function collectLongTexts(list, cookie) {
   const jobs = [];
   for (const item of (Array.isArray(list) ? list : [])) {
     if (!item) continue;
-    const id = str(item.mblogid || item.mid || item.id);
+    const mblogid = str(item.mblogid);
+    const mid = str(item.mid || item.id);
+    const id = mblogid || mid;
     if (!id) continue;
     const inline = item.longText && (item.longText.longTextContent_raw || item.longText.longTextContent);
     if (inline) { out[id] = stripHtml(inline).trim(); continue; }
     if (!isLongItem(item)) continue;
-    jobs.push(fetchLongText(id, cookie).then((full) => { if (full) out[id] = full; }));
+    jobs.push(fetchLongText(mblogid, mid, cookie).then((full) => { if (full) out[id] = full; }));
   }
   if (jobs.length) await Promise.all(jobs);
   return out;
