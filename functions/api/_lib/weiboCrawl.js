@@ -71,7 +71,9 @@ function picsOf(item) {
   if (!out.length && Array.isArray(item && item.pics)) {
     for (const p of item.pics) push(typeof p === 'string' ? p : (p && p.url));
   }
-  return out.slice(0, 9);
+  // 不再截断到 9 张：微博列表接口对 >9 图的博文只给前 9 张（pic_num 才是真实张数），
+  // 少掉的图由 collectPicExtras 调 /ajax/statuses/show 补齐；这里保留全部。
+  return out;
 }
 
 function isInterestingText(text) {
@@ -81,9 +83,11 @@ function isInterestingText(text) {
 /** 把 mymblog 的 list 映射成 mergeWeibo 认识的 posts payload
  *  longTexts: { [mblogid|mid]: 全文纯文本 } —— mymblog 的 text/text_raw 对长文只给前 ~140 字，
  *  长文必须用 /ajax/statuses/longtext 补全，否则入库的就是被截断的半截话。 */
-export function mapMymblogList(list, nowMs, longTexts) {
+ *  picOverrides: { [mid]: pics[] } —— >9 图博文由详情接口补齐的全量图片列表。 */
+export function mapMymblogList(list, nowMs, longTexts, picOverrides) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const lt = longTexts && typeof longTexts === 'object' ? longTexts : {};
+  const po = picOverrides && typeof picOverrides === 'object' ? picOverrides : {};
   const posts = [];
   for (const item of (Array.isArray(list) ? list : [])) {
     if (!item) continue;
@@ -102,7 +106,7 @@ export function mapMymblogList(list, nowMs, longTexts) {
       mid,
       mblogid,
       text,
-      pics: picsOf(item),
+      pics: po[mid] || picsOf(item),
       createdAt: parseCreatedAt(item.created_at || item.createdAt),
       isTop,
       isNew,
@@ -160,6 +164,62 @@ async function fetchLongText(mblogid, mid, cookie) {
     if (full) return full;
   }
   return '';
+}
+
+/** 用单个 id 调一次博文详情接口，拿到完整 pic_ids / pic_infos（列表接口对 >9 图只给前 9 张） */
+async function fetchStatusDetailById(id, cookie) {
+  if (!id) return null;
+  try {
+    const r = await fetchWithTimeout(`https://weibo.com/ajax/statuses/show?id=${encodeURIComponent(id)}&locale=zh-CN`, {
+      headers: weiboHeaders(cookie),
+    }, 6000);
+    if (!r.ok) return null;
+    const j = await r.json();
+    const d = j && (j.data || j);
+    return d && typeof d === 'object' ? d : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/** 详情接口 mblogid / 数字 mid 都试一遍 */
+async function fetchStatusDetail(mblogid, mid, cookie) {
+  const ids = [];
+  if (mblogid) ids.push(mblogid);
+  if (mid && mid !== mblogid) ids.push(mid);
+  for (const id of ids) {
+    const d = await fetchStatusDetailById(id, cookie);
+    if (d && Array.isArray(d.pic_ids) && d.pic_ids.length) return d;
+  }
+  return null;
+}
+
+/**
+ * 列表接口对图片 >9 张的博文只给前 9 张（pic_ids/pic_infos 都被截断，pic_num 才是真实张数），
+ * 例如 9 宫格拼图海报 + 4 张长图公告 = 13 张，后 4 张长图就丢了。
+ * 这里挑出 pic_num 大于实际拿到的图片数的条目，调详情接口补齐全量图片。
+ */
+async function collectPicExtras(list, cookie, diag) {
+  const out = {};
+  const jobs = [];
+  for (const item of (Array.isArray(list) ? list : [])) {
+    if (!item) continue;
+    const mblogid = str(item.mblogid);
+    const mid = str(item.mid || item.id);
+    const id = mblogid || mid;
+    if (!id) continue;
+    const base = picsOf(item);
+    const picNum = Number(item.pic_num) || 0;
+    if (diag && (picNum || base.length)) diag.push({ id, picNum, base: base.length });
+    if (picNum <= base.length) continue;
+    jobs.push(fetchStatusDetail(mblogid, mid, cookie).then((detail) => {
+      const full = detail ? picsOf(detail) : [];
+      if (full.length > base.length) out[mid || id] = full;
+      if (diag) diag.push({ id, mid, picNum, base: base.length, detail: detail ? 'ok' : 'null', got: full.length });
+    }));
+  }
+  if (jobs.length) await Promise.all(jobs);
+  return out;
 }
 
 function isLongItem(item) {
@@ -236,8 +296,10 @@ export async function crawlWeibo(env, nowMs, opts) {
   const list = (data.data && data.data.list) || [];
   const diag = o.diag ? [] : null;
   const longTexts = await collectLongTexts(list, cookie, diag);
-  const posts = mapMymblogList(list, now, longTexts);
-  // 补修历史入库时被截断的旧博文：它们可能已不在第 1 页里，按 mblogid 单独拉一次全文
+  const picOverrides = await collectPicExtras(list, cookie, diag);
+  const posts = mapMymblogList(list, now, longTexts, picOverrides);
+  // 补修历史入库时被截断的旧博文：它们可能已不在第 1 页里，按 mblogid 单独拉一次全文 / 全量配图
+  // （发完文本后「发完文本立刻落盘」的旧帖不会被再次覆盖，所以要在采集端主动修）
   try {
     const oldStore = await readWeibo(env);
     let fixed = 0;
@@ -247,13 +309,28 @@ export async function crawlWeibo(env, nowMs, opts) {
       if (posts.some((p) => p.mblogid === sp.mblogid || p.mid === sp.mid)) continue;
       const t = str(sp.text);
       // 疑似被截断：120 字以上且结尾不是句末标点（常见是「※ 抽奖结果」这种半截话）
-      if (t.length < 120 || /[。！？!?】」”"）)~]$/.test(t)) continue;
-      const full = await fetchLongText(sp.mblogid, str(sp.mid), cookie);
-      if (full && full.length > t.length) {
-        posts.push(Object.assign({}, sp, { text: full }));
-        fixed += 1;
-        if (diag) diag.push({ id: sp.mblogid, repaired: true, from: t.length, to: full.length });
+      const needText = t.length >= 120 && !/[。！？!?】」”"）)~]$/.test(t);
+      // 疑似配图被截：旧版 picsOf 写死 slice(0,9)，9 张只是微博九宫格上限，不代表全部
+      const needPics = Array.isArray(sp.pics) && sp.pics.length === 9;
+      if (!needText && !needPics) continue;
+      const next = Object.assign({}, sp);
+      let changed = false;
+      if (needText) {
+        const full = await fetchLongText(sp.mblogid, str(sp.mid), cookie);
+        if (full && full.length > t.length) {
+          next.text = full; changed = true; fixed += 1;
+          if (diag) diag.push({ id: sp.mblogid, repaired: true, from: t.length, to: full.length });
+        }
       }
+      if (needPics) {
+        const detail = await fetchStatusDetail(sp.mblogid, str(sp.mid), cookie);
+        const fullPics = detail ? picsOf(detail) : [];
+        if (fullPics.length > sp.pics.length) {
+          next.pics = fullPics; changed = true; fixed += 1;
+          if (diag) diag.push({ id: sp.mblogid, picsRepaired: true, from: sp.pics.length, to: fullPics.length });
+        }
+      }
+      if (changed) posts.push(next);
     }
   } catch (e) { /* 补修失败不影响正常抓取 */ }
   const { store, stats } = await mergeWeibo(env, { posts }, now, { noticeCode: o.noticeCode || '' });
