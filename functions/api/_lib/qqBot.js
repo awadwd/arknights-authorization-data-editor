@@ -269,6 +269,82 @@ export async function sendQqGroupImage(env, imageUrl, opts) {
   }
 }
 
+/**
+ * 发一条群 Markdown 消息（msg_type 2）：
+ * 文字 + 图片可以在**同一条气泡**里混排（正文里直接内联 ![..](图片URL)），
+ * 不再需要「先发文字再逐张发图」。需要机器人在 QQ 开放平台开通 Markdown 消息权限。
+ */
+export async function sendQqGroupMarkdown(env, markdown, opts) {
+  const o = opts || {};
+  const q = await resolveQqConfig(env, o.cfg);
+  if (!q.enabled) return { ok: false, error: 'disabled' };
+  if (!q.appSecret) return { ok: false, error: 'missing_app_secret' };
+  if (!q.groupOpenid) return { ok: false, error: 'missing_group_openid' };
+  const md = str(markdown).slice(0, 4000);
+  if (!md) return { ok: false, error: 'empty_markdown' };
+  const tk = await getQqAccessToken(env, q, !!o.forceToken);
+  if (!tk.token) { await recordLast(env, { ok: false, error: tk.error }); return { ok: false, error: tk.error }; }
+  const body = { msg_type: 2, markdown: { content: md }, msg_seq: Math.floor(Math.random() * 1000000) };
+  if (o.msgId) { body.msg_id = str(o.msgId); body.msg_seq = 1; }
+  const url = `${API_BASE}/v2/groups/${encodeURIComponent(q.groupOpenid)}/messages`;
+  try {
+    const r = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `QQBot ${tk.token}`,
+        'X-Union-Appid': q.appId,
+      },
+      body: JSON.stringify(body),
+    }, REQUEST_TIMEOUT_MS);
+    const raw = await r.text();
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { data = null; }
+    if (r.ok && !(data && data.code && Number(data.code) !== 0)) {
+      await recordLast(env, { ok: true, groupOpenid: q.groupOpenid, id: (data && data.id) || '', markdown: true });
+      return { ok: true, id: (data && data.id) || '' };
+    }
+    const err = `md_send_failed:${r.status}:${String(raw).slice(0, 200)}`;
+    await recordLast(env, { ok: false, error: err });
+    return { ok: false, error: err };
+  } catch (e) {
+    const err = 'md_network:' + String((e && e.message) || e).slice(0, 120);
+    await recordLast(env, { ok: false, error: err });
+    return { ok: false, error: err };
+  }
+}
+
+/**
+ * 组装一条「文字+长图」的 Markdown 消息（同一条气泡内图文混排，对应 QQ 机器人 msg_type 2）。
+ * 配图只内联长图信息海报（与 sendQqPostImages 同一套 高/宽 >= 1.8 规则），方图装饰图不入。
+ */
+export async function buildWeiboMarkdown(post, q, opts) {
+  const o = opts || {};
+  const t = String((post && post.text) || '').replace(/\r/g, '');
+  const body = t.replace(/#[^#\n]{1,40}#/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const title = str(post && post.label) || '';
+  const link = str(post && post.link) || 'https://weibo.com/u/6441489862';
+  const lines = [];
+  if (o.test) lines.push(`> **${'【测试】' + (o.testNote || '这是测试推送，非正式上新通知')}**`);
+  lines.push(`### ${title ? '【朝陇山】' + title : '【朝陇山新动态】'}`);
+  lines.push(body);
+  if (post && post.actStart) lines.push(`**活动时间：** ${post.actStart} ~ ${post.actEnd || post.actStart}`);
+  const pics = [];
+  if (q && q.pushImages && q.maxImages > 0 && Array.isArray(post && post.pics)) {
+    for (const u of post.pics) {
+      if (pics.length >= q.maxImages) break;
+      if (await isLongInfoImage(u)) pics.push(u);
+    }
+  }
+  if (pics.length) {
+    lines.push('---');
+    for (const u of pics) lines.push(`![朝陇山](${u})`);
+  }
+  lines.push('');
+  lines.push(`[查看微博原文](${link})`);
+  return { content: lines.join('\n'), images: pics.length };
+}
+
 /** 组装一条朝陇山博文的推送文本（完整正文，不再截断；太长由 splitQqText 分条发） */
 export function formatWeiboForQq(post, opts) {
   const o = opts || {};
@@ -388,16 +464,21 @@ export async function tickQqPush(env, nowMs, opts) {
       dirty = true;
       continue;
     }
-    const r = await sendQqPostText(env, formatWeiboForQq(post), { cfg });
-    results.push({ mid: post.mid, ok: !!r.ok, error: r.error || '' });
+    // 优先用 Markdown 把「文字 + 长图」放进同一条气泡；失败（例如未开通 markdown 权限）再回退老的文字+逐张图片
+    const md = await buildWeiboMarkdown(post, q, {});
+    const mdr = await sendQqGroupMarkdown(env, md.content, { cfg });
+    const mdOk = !!mdr.ok;
+    const r = mdOk ? { ok: true, parts: [{ ok: true }] } : await sendQqPostText(env, formatWeiboForQq(post), { cfg });
+    const row = { mid: post.mid, ok: !!r.ok, error: r.error || '', markdown: mdOk };
+    if (!mdOk && mdr.error) row.mdError = mdr.error;
+    results.push(row);
     if (r.ok) {
       post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
       dirty = true;
       // 发完文本立刻把 notified.qq 写进 KV（不等配图发完）：否则推图耗时长，并发 tick 会重复发
       try { await writeWeibo(env, store); dirty = false; } catch (e) { /* 留到最后再写 */ }
-      // 文本发送成功后，只挑「长图信息海报」推图（方形商品图 / 日期图等装饰图不发）；
-      // 这一篇的图发完才轮到下一篇的文字，保证文字和图片按博文成组
-      const imgs = await sendQqPostImages(env, post, q, { cfg });
+      // Markdown 已把长图内联在同一条里；回退路径才单独推「长图信息海报」（方形商品图 / 日期图等装饰图不发）
+      const imgs = mdOk ? { images: md.images, imagesSkipped: 0, imageError: '' } : await sendQqPostImages(env, post, q, { cfg });
       const last = results[results.length - 1];
       last.images = imgs.images;
       if (imgs.imagesSkipped) last.imagesSkipped = imgs.imagesSkipped;
@@ -453,7 +534,16 @@ export async function tickQqPushTest(env, nowMs, opts) {
   for (let i = 0; i < picked.length; i++) {
     const post = picked[i];
     const label = (post.label || post.mblogid || post.mid || '') + '';
-    const text = formatWeiboForQq(post, { test: true, testNote: `这是测试推送（第 ${i + 1}/${picked.length} 篇），非正式上新通知` });
+    const testNote = `这是测试推送（第 ${i + 1}/${picked.length} 篇），非正式上新通知`;
+    if (o.markdown) {
+      const md = await buildWeiboMarkdown(post, q, { test: true, testNote });
+      const mr = await sendQqGroupMarkdown(env, md.content, { cfg });
+      results.push({ mid: post.mid, mblogid: post.mblogid, mode: 'markdown', ok: !!mr.ok, error: mr.error || '', textLen: String(post.text || '').length, markdownLen: md.content.length, images: md.images });
+      if (!mr.ok) break;
+      if (i < picked.length - 1) await new Promise((res) => setTimeout(res, 800));
+      continue;
+    }
+    const text = formatWeiboForQq(post, { test: true, testNote });
     const r = await sendQqPostText(env, text, { cfg });
     const row = { mid: post.mid, mblogid: post.mblogid, ok: !!r.ok, error: r.error || '', textLen: String(post.text || '').length, textParts: (r.parts || []).length };
     if (r.ok) {
@@ -469,4 +559,4 @@ export async function tickQqPushTest(env, nowMs, opts) {
   return { ok: results.every((r) => r.ok), test: true, sent: results.filter((r) => r.ok).length, results };
 }
 
-export default { tickQqPush, tickQqPushTest, sendQqGroupText, sendQqGroupImage, formatWeiboForQq, splitQqText, resolveQqConfig, getQqAccessToken, readQqLast, isQqPushWorthy };
+export default { tickQqPush, tickQqPushTest, sendQqGroupText, sendQqGroupImage, sendQqGroupMarkdown, buildWeiboMarkdown, formatWeiboForQq, splitQqText, resolveQqConfig, getQqAccessToken, readQqLast, isQqPushWorthy };
