@@ -82,7 +82,7 @@ function isInterestingText(text) {
 
 /** 把 mymblog 的 list 映射成 mergeWeibo 认识的 posts payload
  *  longTexts: { [mblogid|mid]: 全文纯文本 } —— mymblog 的 text/text_raw 对长文只给前 ~140 字，
- *  长文必须用 /ajax/statuses/longtext 补全，否则入库的就是被截断的半截话。 */
+ *  长文必须用 /ajax/statuses/longtext 补全，否则入库的就是被截断的半截话。
  *  picOverrides: { [mid]: pics[] } —— >9 图博文由详情接口补齐的全量图片列表。 */
 export function mapMymblogList(list, nowMs, longTexts, picOverrides) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
