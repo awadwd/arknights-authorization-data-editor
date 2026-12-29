@@ -78,15 +78,21 @@ function isInterestingText(text) {
   return /【上新】|#上新#|上新|新品|预售|开售|现货|返场|活动时间|活动期间|活动日期|贩售|发售|预约/.test(text);
 }
 
-/** 把 mymblog 的 list 映射成 mergeWeibo 认识的 posts payload */
-export function mapMymblogList(list, nowMs) {
+/** 把 mymblog 的 list 映射成 mergeWeibo 认识的 posts payload
+ *  longTexts: { [mblogid|mid]: 全文纯文本 } —— mymblog 的 text/text_raw 对长文只给前 ~140 字，
+ *  长文必须用 /ajax/statuses/longtext 补全，否则入库的就是被截断的半截话。 */
+export function mapMymblogList(list, nowMs, longTexts) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const lt = longTexts && typeof longTexts === 'object' ? longTexts : {};
   const posts = [];
   for (const item of (Array.isArray(list) ? list : [])) {
     if (!item) continue;
-    const text = str(item.text_raw || stripHtml(item.text)).replace(/\u200b/g, '');
     const mid = str(item.mid || item.id);
     const mblogid = str(item.mblogid);
+    const full = str(lt[mblogid] || lt[mid]);
+    const shortText = str(item.text_raw || stripHtml(item.text)).replace(/\u200b/g, '');
+    // 有全文用全文；没有就退回短文本并去掉微博的「…全文」尾巴
+    const text = (full || shortText).replace(/\u200b/g, '').replace(/…全文$/, '').trim();
     if (!mid || !text) continue;
     const isTop = !!(item.isTop || item.is_top || item.title && /置顶/.test(str(item.title.text)));
     const act = detectActivityRange(text, now);
@@ -114,6 +120,62 @@ async function fetchWithTimeout(url, opts, ms) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function weiboHeaders(cookie) {
+  return {
+    'User-Agent': UA,
+    Accept: 'application/json, text/plain, */*',
+    Referer: `https://weibo.com/u/${UID}`,
+    Origin: 'https://weibo.com',
+    'X-Requested-With': 'XMLHttpRequest',
+    Cookie: cookie,
+  };
+}
+
+/** 取单条长文全文（mymblog 的 text/text_raw 对长博文只给前 ~140 字） */
+async function fetchLongText(id, cookie) {
+  if (!id) return '';
+  try {
+    const r = await fetchWithTimeout(`https://weibo.com/ajax/statuses/longtext?id=${encodeURIComponent(id)}`, {
+      headers: weiboHeaders(cookie),
+    }, 6000);
+    if (!r.ok) return '';
+    const j = await r.json();
+    const d = (j && j.data) || {};
+    const raw = d.longTextContent_raw || d.longTextContent || '';
+    return stripHtml(raw).trim();
+  } catch (e) {
+    return '';
+  }
+}
+
+function isLongItem(item) {
+  if (!item) return false;
+  if (item.isLongText || item.is_long_text) return true;
+  if (item.longText && (item.longText.longTextContent || item.longText.longTextContent_raw)) return true;
+  const html = str(item.text);
+  if (/全文/.test(html)) return true;
+  const short = str(item.text_raw || stripHtml(html));
+  // 兜底：长文截断点约 140 字，超过 120 字且结尾不是句末标点，也去要一次全文
+  return short.length >= 120 && !/[。！？!?】」”"）)]$/.test(short);
+}
+
+/** 并发给 list 里的长文补全全文，返回 { [mblogid|mid]: fullText } */
+async function collectLongTexts(list, cookie) {
+  const out = {};
+  const jobs = [];
+  for (const item of (Array.isArray(list) ? list : [])) {
+    if (!item) continue;
+    const id = str(item.mblogid || item.mid || item.id);
+    if (!id) continue;
+    const inline = item.longText && (item.longText.longTextContent_raw || item.longText.longTextContent);
+    if (inline) { out[id] = stripHtml(inline).trim(); continue; }
+    if (!isLongItem(item)) continue;
+    jobs.push(fetchLongText(id, cookie).then((full) => { if (full) out[id] = full; }));
+  }
+  if (jobs.length) await Promise.all(jobs);
+  return out;
 }
 
 /**
@@ -147,7 +209,9 @@ export async function crawlWeibo(env, nowMs, opts) {
     const msg = (data && (data.message || data.msg || data.error)) || String(text || '').slice(0, 120);
     return { ok: false, error: `fetch_failed:${r.status}:${msg}`.slice(0, 220) };
   }
-  const posts = mapMymblogList((data.data && data.data.list) || [], now);
+  const list = (data.data && data.data.list) || [];
+  const longTexts = await collectLongTexts(list, cookie);
+  const posts = mapMymblogList(list, now, longTexts);
   const { store, stats } = await mergeWeibo(env, { posts }, now, { noticeCode: o.noticeCode || '' });
   let push = null, qq = null;
   try { push = await tickWeiboPush(env, now); } catch (e) { push = null; }
