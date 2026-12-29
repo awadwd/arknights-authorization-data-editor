@@ -568,10 +568,16 @@ export async function tickQqPush(env, nowMs, opts) {
   for (const post of store.posts) {
     if (!post || throttled) continue;
     const flags = post.notified || {};
-    if (flags.qq) continue;
+    // onlyMids：仅对指定博文试跑正式推送（跳过已有标记与新鲜度判断，照常走正式 Markdown 流程并落 notified）
+    const only = Array.isArray(o.onlyMids) && o.onlyMids.length ? o.onlyMids.map(String) : null;
+    if (only) {
+      const hit = only.includes(String(post.mid)) || only.includes(String(post.mblogid));
+      if (!hit) continue;
+    }
+    if (flags.qq && !only) continue;
     const isFresh = (Number(post.createdAt) || 0) > now - 24 * 3600 * 1000 || (Number(post.firstSeenAt) || 0) > now - 24 * 3600 * 1000;
     const interesting = isQqPushWorthy(post);
-    if (!isFresh || !interesting) {
+    if (!only && (!isFresh || !interesting)) {
       // 老博文 / 普通博文直接标成已处理，避免下次再判断
       post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
       dirty = true;

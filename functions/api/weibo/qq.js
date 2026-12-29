@@ -47,6 +47,6 @@ export async function onRequest(context) {
     const result = await tickQqPushTest(env, Date.now(), { count: Number(body && body.count) || 2, mids, markdown: action === 'markdown_test', card: action === 'card_test' });
     return json(result, 200);
   }
-  const result = await tickQqPush(env, Date.now(), { force: true });
+  const result = await tickQqPush(env, Date.now(), { force: true, onlyMids: Array.isArray(body && body.mids) ? body.mids : undefined });
   return json(result, 200);
 }
