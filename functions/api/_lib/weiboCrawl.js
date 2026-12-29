@@ -174,7 +174,7 @@ function isLongItem(item) {
 }
 
 /** 并发给 list 里的长文补全全文，返回 { [mblogid|mid]: fullText } */
-async function collectLongTexts(list, cookie) {
+async function collectLongTexts(list, cookie, diag) {
   const out = {};
   const jobs = [];
   for (const item of (Array.isArray(list) ? list : [])) {
@@ -184,9 +184,19 @@ async function collectLongTexts(list, cookie) {
     const id = mblogid || mid;
     if (!id) continue;
     const inline = item.longText && (item.longText.longTextContent_raw || item.longText.longTextContent);
-    if (inline) { out[id] = stripHtml(inline).trim(); continue; }
-    if (!isLongItem(item)) continue;
-    jobs.push(fetchLongText(mblogid, mid, cookie).then((full) => { if (full) out[id] = full; }));
+    if (inline) {
+      out[id] = stripHtml(inline).trim();
+      if (diag) diag.push({ id, inline: true, len: out[id].length });
+      continue;
+    }
+    if (!isLongItem(item)) {
+      if (diag) diag.push({ id, mid, skip: true, isLongText: !!item.isLongText, rawLen: str(item.text_raw).length });
+      continue;
+    }
+    jobs.push(fetchLongText(mblogid, mid, cookie).then((full) => {
+      if (full) out[id] = full;
+      if (diag) diag.push({ id, mid, isLongText: !!item.isLongText, rawLen: str(item.text_raw).length, fullLen: full.length });
+    }));
   }
   if (jobs.length) await Promise.all(jobs);
   return out;
@@ -224,13 +234,14 @@ export async function crawlWeibo(env, nowMs, opts) {
     return { ok: false, error: `fetch_failed:${r.status}:${msg}`.slice(0, 220) };
   }
   const list = (data.data && data.data.list) || [];
-  const longTexts = await collectLongTexts(list, cookie);
+  const diag = o.diag ? [] : null;
+  const longTexts = await collectLongTexts(list, cookie, diag);
   const posts = mapMymblogList(list, now, longTexts);
   const { store, stats } = await mergeWeibo(env, { posts }, now, { noticeCode: o.noticeCode || '' });
   let push = null, qq = null;
   try { push = await tickWeiboPush(env, now); } catch (e) { push = null; }
   try { qq = await tickQqPush(env, now); } catch (e) { qq = null; }
-  return { ok: true, updatedAt: store.updatedAt, scanned: posts.length, stats, push, qq };
+  return { ok: true, updatedAt: store.updatedAt, scanned: posts.length, stats, push, qq, diag: diag || undefined };
 }
 
 export default { crawlWeibo, mapMymblogList, resolveWeiboCookie };

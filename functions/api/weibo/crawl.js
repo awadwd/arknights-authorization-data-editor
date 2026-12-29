@@ -24,6 +24,6 @@ export async function onRequest(context) {
   if (cfg && cfg.weibo && cfg.weibo.autoCrawl === false && new URL(request.url).searchParams.get('force') !== '1') {
     return json({ ok: false, skipped: 'autoCrawl-off' }, 200);
   }
-  const result = await crawlWeibo(env, Date.now(), { cfg });
+  const result = await crawlWeibo(env, Date.now(), { cfg, diag: new URL(request.url).searchParams.get('diag') === '1' });
   return json(result, 200);
 }
