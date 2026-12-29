@@ -315,34 +315,64 @@ export async function sendQqGroupMarkdown(env, markdown, opts) {
 }
 
 /**
- * 组装一条「文字+长图」的 Markdown 消息（同一条气泡内图文混排，对应 QQ 机器人 msg_type 2）。
- * 配图只内联长图信息海报（与 sendQqPostImages 同一套 高/宽 >= 1.8 规则），方图装饰图不入。
+ * 组装一条「文字+配图」的 Markdown 消息（同一条气泡内图文混排，对应 QQ 机器人 msg_type 2）。
+ * QQ Markdown 图片语法必须带尺寸 `![alt #宽px #高px](url)`：
+ *   - 不写尺寸：安卓端直接降级成 "[alt]" 文字，桌面端按默认宽度压成一条细长条（实测踩过）；
+ *   - 所以按真实像素等比缩放成 displayW × (displayW*h/w) 写进语法。
+ * 朝陇山的长图情报海报动辄 8000~16000px 高（高/宽 5~20），全塞进气泡会拉成几十屏，故分两类：
+ *   - 高/宽 1.8 ~ 3.0：内联进同一条 Markdown 气泡；
+ *   - 高/宽 > 3.0：不内联，返回在 deferred 里，由调用方紧跟气泡单独发图片消息（客户端按长图正常展示）；
+ *   - 高/宽 < 1.8：方形商品图/九宫格拼图块，不发。
  */
+const INLINE_IMG_W = 300;
+const INLINE_MAX_RATIO = 3.0;
 export async function buildWeiboMarkdown(post, q, opts) {
   const o = opts || {};
-  const t = String((post && post.text) || '').replace(/\r/g, '');
-  const body = t.replace(/#[^#\n]{1,40}#/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-  const title = str(post && post.label) || '';
-  const link = str(post && post.link) || 'https://weibo.com/u/6441489862';
-  const lines = [];
-  if (o.test) lines.push(`> **${'【测试】' + (o.testNote || '这是测试推送，非正式上新通知')}**`);
-  lines.push(`### ${title ? '【朝陇山】' + title : '【朝陇山新动态】'}`);
-  lines.push(body);
-  if (post && post.actStart) lines.push(`**活动时间：** ${post.actStart} ~ ${post.actEnd || post.actStart}`);
-  const pics = [];
-  if (q && q.pushImages && q.maxImages > 0 && Array.isArray(post && post.pics)) {
-    for (const u of post.pics) {
-      if (pics.length >= q.maxImages) break;
-      if (await isLongInfoImage(u)) pics.push(u);
+  let body = String((post && post.text) || '').replace(/\r/g, '')
+    .replace(/#[^#\n]{1,40}#/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  // 小节标题行（如「【满赠特典】」「【明日方舟旗舰店 店铺立减】」）加粗，段落层次清楚些
+  body = body.replace(/^【([^】\n]{1,18})】$/gm, '**【$1】**');
+  const label = str(post && post.label);
+  let title = label ? `【朝陇山】${label}` : '【朝陇山新动态】';
+  if (!label) {
+    // 博文首行常自带标题，如「〓朝陇山26 Dec.｜玲珑心愿〓上新」，拿来当标题并从正文去掉
+    const lines = body.split('\n');
+    const first = str(lines[0]);
+    if (first && first.length <= 36 && /[｜|〓]|上新|预售|开售|活动/.test(first)) {
+      title = first;
+      body = lines.slice(1).join('\n').trim();
     }
   }
-  if (pics.length) {
-    lines.push('---');
-    for (const u of pics) lines.push(`![朝陇山](${u})`);
+  const link = str(post && post.link) || 'https://weibo.com/u/6441489862';
+  const inline = [];
+  const deferred = [];
+  if (q && q.pushImages && q.maxImages > 0 && Array.isArray(post && post.pics)) {
+    for (const u of post.pics) {
+      if (inline.length + deferred.length >= q.maxImages) break;
+      const size = await probeImageSize(u);
+      if (!size || !size.w || !size.h) continue;
+      const ratio = size.h / size.w;
+      if (ratio < LONG_IMAGE_MIN_RATIO) continue;
+      if (ratio <= INLINE_MAX_RATIO) {
+        inline.push({ url: u, w: INLINE_IMG_W, h: Math.round(INLINE_IMG_W * size.h / size.w) });
+      } else {
+        deferred.push(u);
+      }
+    }
+  }
+  const lines = [];
+  if (o.test) lines.push(`> 【测试】${o.testNote || '非正式上新通知'}`);
+  lines.push(`### ${title}`);
+  lines.push('');
+  lines.push(body);
+  if (post && post.actStart) { lines.push(''); lines.push(`**活动时间：** ${post.actStart} ~ ${post.actEnd || post.actStart}`); }
+  if (inline.length) {
+    lines.push('');
+    for (const p of inline) lines.push(`![图片 #${p.w}px #${p.h}px](${p.url})`);
   }
   lines.push('');
-  lines.push(`[查看微博原文](${link})`);
-  return { content: lines.join('\n'), images: pics.length };
+  lines.push(`🔗 [查看微博原文](${link})`);
+  return { content: lines.join('\n'), images: inline.length, deferred };
 }
 
 /** 组装一条朝陇山博文的推送文本（完整正文，不再截断；太长由 splitQqText 分条发） */
@@ -388,6 +418,19 @@ async function sendQqPostText(env, text, opts) {
     if (parts.length > 1) await new Promise((res) => setTimeout(res, 600));
   }
   return { ok: true, parts: sent };
+}
+
+/** 逐张发图片消息（用于 Markdown 里内联不下的超长图，紧跟文字气泡之后） */
+async function sendQqUrlImages(env, urls, opts) {
+  const o = opts || {};
+  const out = { images: 0, imageError: '' };
+  for (const u of (Array.isArray(urls) ? urls : [])) {
+    const ir = await sendQqGroupImage(env, u, { cfg: o.cfg });
+    if (!ir.ok) { out.imageError = ir.error || 'image_failed'; break; }
+    out.images += 1;
+    await new Promise((res) => setTimeout(res, 500));
+  }
+  return out;
 }
 
 async function sendQqPostImages(env, post, q, opts) {
@@ -477,8 +520,15 @@ export async function tickQqPush(env, nowMs, opts) {
       dirty = true;
       // 发完文本立刻把 notified.qq 写进 KV（不等配图发完）：否则推图耗时长，并发 tick 会重复发
       try { await writeWeibo(env, store); dirty = false; } catch (e) { /* 留到最后再写 */ }
-      // Markdown 已把长图内联在同一条里；回退路径才单独推「长图信息海报」（方形商品图 / 日期图等装饰图不发）
-      const imgs = mdOk ? { images: md.images, imagesSkipped: 0, imageError: '' } : await sendQqPostImages(env, post, q, { cfg });
+      // Markdown 已把比例合适的长图内联在同一条里；超长图（高/宽 > 3）紧跟文字气泡单独发图片消息；
+      // 回退路径才走老的「全部长图逐张发」
+      let imgs;
+      if (mdOk) {
+        const def = await sendQqUrlImages(env, md.deferred, { cfg });
+        imgs = { images: md.images + def.images, imagesSkipped: 0, imageError: def.imageError || '' };
+      } else {
+        imgs = await sendQqPostImages(env, post, q, { cfg });
+      }
       const last = results[results.length - 1];
       last.images = imgs.images;
       if (imgs.imagesSkipped) last.imagesSkipped = imgs.imagesSkipped;
@@ -538,7 +588,13 @@ export async function tickQqPushTest(env, nowMs, opts) {
     if (o.markdown) {
       const md = await buildWeiboMarkdown(post, q, { test: true, testNote });
       const mr = await sendQqGroupMarkdown(env, md.content, { cfg });
-      results.push({ mid: post.mid, mblogid: post.mblogid, mode: 'markdown', ok: !!mr.ok, error: mr.error || '', textLen: String(post.text || '').length, markdownLen: md.content.length, images: md.images });
+      const row = { mid: post.mid, mblogid: post.mblogid, mode: 'markdown', ok: !!mr.ok, error: mr.error || '', textLen: String(post.text || '').length, markdownLen: md.content.length, inlineImages: md.images, deferredImages: md.deferred.length, images: md.images };
+      if (mr.ok && md.deferred.length) {
+        const def = await sendQqUrlImages(env, md.deferred, { cfg });
+        row.images += def.images;
+        if (def.imageError) row.deferredError = def.imageError;
+      }
+      results.push(row);
       if (!mr.ok) break;
       if (i < picked.length - 1) await new Promise((res) => setTimeout(res, 800));
       continue;
