@@ -3,7 +3,6 @@
 // 顺带触发一次推送检查（5 分钟节流，失败不影响响应）。
 
 import { readWeibo, pruneWeibo, writeWeibo, normalizePassLinks } from '../_lib/weiboStore.js';
-import { tickWeiboPush } from '../_lib/weiboPush.js';
 import { buildActivities, rangeState, parseDateToTs, bjDate } from '../_lib/activities.js';
 
 const CORS = {
@@ -26,7 +25,7 @@ export async function onRequest(context) {
   const changed = pruneWeibo(store, now);
   if (changed) { try { await writeWeibo(env, store); } catch (e) {} }
 
-  try { await tickWeiboPush(env, now); } catch (e) { /* 推送失败绝不影响数据下发 */ }
+  // 推送由定时任务及采集写入触发，内容读取无需重复执行推送检查。
 
   const posts = store.posts.map((p) => {
     const passLinks = normalizePassLinks(p);

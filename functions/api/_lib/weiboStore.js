@@ -124,8 +124,11 @@ export function pruneWeibo(data, nowMs) {
   return changed;
 }
 
-export async function readWeibo(env) {
-  if (!env || !env.AUTH_STORE) return emptyWeibo();
+export async function readWeibo(env, strict = false) {
+  if (!env || !env.AUTH_STORE) {
+    if (strict) throw new Error('storage_unavailable');
+    return emptyWeibo();
+  }
   try {
     const raw = await env.AUTH_STORE.get(WEIBO_KV_KEY);
     if (!raw) return emptyWeibo();
@@ -136,14 +139,30 @@ export async function readWeibo(env) {
     base.posts = asArray(d.posts);
     return base;
   } catch (e) {
+    if (strict) throw e;
     return emptyWeibo();
   }
+}
+
+// 同一运行实例短时间复用公开博文快照，翻页不必反复读取 KV。
+let pageSnapshot = null;
+let pageInflight = null;
+export async function readWeiboPageSnapshot(env) {
+  if (!env || !env.AUTH_STORE) throw new Error('storage_unavailable');
+  if (pageSnapshot && Date.now() - pageSnapshot.at < 30000) return pageSnapshot.data;
+  if (pageInflight) return pageInflight;
+  pageInflight = readWeibo(env, true).then(data => {
+    if (data.posts.length) pageSnapshot = {at:Date.now(), data};
+    return data;
+  }).finally(() => { pageInflight = null; });
+  return pageInflight;
 }
 
 export async function writeWeibo(env, data) {
   if (!env || !env.AUTH_STORE) return false;
   try {
     await env.AUTH_STORE.put(WEIBO_KV_KEY, JSON.stringify(data));
+    pageSnapshot = null;
     return true;
   } catch (e) {
     return false;
