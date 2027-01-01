@@ -4,7 +4,7 @@
 //          立刻回 {op:12}，后台 waitUntil 转发到本机插件服务；本机不在线回离线提示。
 import { resolveQqConfig } from '../_lib/qqBot.js';
 import { signQqMessage, timingSafeEqualHex } from '../_lib/qqCrypto.js';
-import { handleQqEvent, sendQqReplies, recordWebhookLast } from '../_lib/qqBridge.js';
+import { handleQqEvent, sendQqReplies, recordWebhookLast, replyContextOf } from '../_lib/qqBridge.js';
 
 function json(data, status) {
   return new Response(JSON.stringify(data), {
@@ -52,8 +52,7 @@ export async function onRequest(context) {
       try {
         result = await handleQqEvent(env, payload, { cfg });
         if (result && !result.ignored) {
-          const d = payload.d || {};
-          replies = await sendQqReplies(env, cfg, { groupOpenid: d.group_openid, msgId: d.id }, result);
+          replies = await sendQqReplies(env, cfg, replyContextOf(payload, cfg), result);
         }
       } catch (e) {
         result = { via: 'error', ignored: false, error: String((e && e.message) || e), texts: [], images: [] };

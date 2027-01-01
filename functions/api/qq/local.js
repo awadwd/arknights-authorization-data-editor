@@ -8,7 +8,7 @@
 import { verifyRequest } from '../_lib/auth.js';
 import { resolveQqConfig, getQqAccessToken } from '../_lib/qqBot.js';
 import {
-  handleQqEvent, sendQqReplies, readTunnel, readLocalToken, readWebhookLast,
+  handleQqEvent, sendQqReplies, readTunnel, readLocalToken, readWebhookLast, replyContextOf,
   LOCAL_TOKEN_KEY, TUNNEL_KEY, OFFLINE_TEXT,
 } from '../_lib/qqBridge.js';
 
@@ -75,27 +75,30 @@ export async function onRequest(context) {
     const content = String(body.content || '').trim();
     if (!content) return json({ ok: false, error: 'content_required' }, 400);
     const msgId = String(body.msgId || ('SIM' + Date.now()));
+    const c2c = !!body.c2c;
     const payload = {
       id: 'SIM_EVENT_' + Date.now(),
       op: 0,
-      t: 'GROUP_AT_MESSAGE_CREATE',
+      t: c2c ? 'C2C_MESSAGE_CREATE' : 'GROUP_AT_MESSAGE_CREATE',
       d: {
         id: msgId,
         content,
-        group_openid: cfg.groupOpenid,
+        group_openid: c2c ? undefined : cfg.groupOpenid,
         timestamp: new Date().toISOString(),
-        author: {
-          id: String(body.authorId || 'sim-user'),
-          member_openid: String(body.authorId || 'sim-user'),
-          username: String(body.authorName || '联调测试'),
-          member_nickname: String(body.authorName || '联调测试'),
-        },
+        author: c2c
+          ? { user_openid: String(body.openid || 'sim-user'), id: String(body.openid || 'sim-user') }
+          : {
+              id: String(body.authorId || 'sim-user'),
+              member_openid: String(body.authorId || 'sim-user'),
+              username: String(body.authorName || '联调测试'),
+              member_nickname: String(body.authorName || '联调测试'),
+            },
       },
     };
     const result = await handleQqEvent(env, payload, { cfg, timeoutMs: Number(body.timeoutMs) || 4500 });
     let sent = null;
     if (body.dryRun === false && result && !result.ignored) {
-      sent = await sendQqReplies(env, cfg, { groupOpenid: cfg.groupOpenid, msgId }, result);
+      sent = await sendQqReplies(env, cfg, replyContextOf(payload, cfg), result);
     }
     return json({ ok: true, result, sent });
   }
@@ -105,7 +108,9 @@ export async function onRequest(context) {
 
   if (action === 'register') {
     const tunnelUrl = String(body.url || '').trim();
-    if (!/^https:////[A-Za-z0-9.-]+/.[A-Za-z]{2,}(:/d+)?(//.*)?$/.test(tunnelUrl) || tunnelUrl.length > 300) {
+    let parsedUrl = null;
+    try { parsedUrl = new URL(tunnelUrl); } catch (e) { parsedUrl = null; }
+    if (!parsedUrl || parsedUrl.protocol !== 'https:' || !String(parsedUrl.hostname || '').includes('.') || tunnelUrl.length > 300) {
       return json({ ok: false, error: 'bad_tunnel_url' }, 400);
     }
     const rec = { url: tunnelUrl.replace(/\/+$/, ''), at: Date.now() };
@@ -122,12 +127,14 @@ export async function onRequest(context) {
 
   if (action === 'reply') {
     const cfg = await resolveQqConfig(env);
+    const c2c = !!body.c2c;
     const groupOpenid = String(body.groupOpenid || cfg.groupOpenid || '');
+    const openid = String(body.openid || '');
     const msgId = String(body.msgId || '');
     if (!msgId) return json({ ok: false, error: 'msgId_required' }, 400);
     const texts = Array.isArray(body.texts) ? body.texts : (body.text ? [body.text] : []);
     const images = Array.isArray(body.images) ? body.images : [];
-    const sent = await sendQqReplies(env, cfg, { groupOpenid, msgId }, { texts, images });
+    const sent = await sendQqReplies(env, cfg, { c2c, openid, groupOpenid, msgId }, { texts, images });
     return json({ ok: true, sent });
   }
 

@@ -66,35 +66,62 @@ async function callLocalPlugin(env, localEvent, timeoutMs) {
   }
 }
 
+/** 提取回复目标：群聊走 group_openid，单聊走 user_openid */
+export function replyContextOf(payload, cfg) {
+  const d = (payload && payload.d) || {};
+  const t = str(payload && payload.t);
+  const author = d.author || {};
+  if (t === 'C2C_MESSAGE_CREATE') {
+    return {
+      c2c: true,
+      openid: str(author.user_openid) || str(author.id),
+      groupOpenid: '',
+      msgId: str(d.id),
+    };
+  }
+  return {
+    c2c: false,
+    openid: '',
+    groupOpenid: str(d.group_openid) || str((cfg || {}).groupOpenid),
+    msgId: str(d.id),
+  };
+}
+
 /**
- * 处理一条 QQ 群 @事件：本机在线 → 本机插件结果；不在线 → 离线提示。
- * 返回 { via: 'local'|'offline', ignored, texts, images, error? }
+ * 处理一条 QQ 事件（群 @ / 单聊消息）：本机在线 → 本机插件结果；不在线 → 离线提示。
+ * 返回 { via:'local'|'offline', ignored, texts, images, ctx, error? }
  */
 export async function handleQqEvent(env, payload, opts) {
   const o = opts || {};
   const cfg = o.cfg || await resolveQqConfig(env);
   const t = str(payload && payload.t);
-  if (t !== 'GROUP_AT_MESSAGE_CREATE') return { via: 'skipped', ignored: true, texts: [], images: [], skipped: 'unsupported_event:' + t };
+  if (t !== 'GROUP_AT_MESSAGE_CREATE' && t !== 'C2C_MESSAGE_CREATE') {
+    return { via: 'skipped', ignored: true, texts: [], images: [], skipped: 'unsupported_event:' + t };
+  }
   const d = (payload && payload.d) || {};
   const author = d.author || {};
+  const isC2C = t === 'C2C_MESSAGE_CREATE';
+  const ctx = replyContextOf(payload, cfg);
   const content = Array.isArray(d.content) ? d.content.join('') : str(d.content);
   const localEvent = {
     eventId: str(payload.id),
     type: t,
-    msgId: str(d.id),
-    groupOpenid: str(d.group_openid) || cfg.groupOpenid,
+    msgId: ctx.msgId,
+    c2c: isC2C,
+    groupOpenid: ctx.groupOpenid,
+    openid: ctx.openid,
     content,
     timestamp: str(d.timestamp),
     author: {
-      id: str(author.member_openid) || str(author.id) || str(author.user_openid),
+      id: isC2C ? ctx.openid : (str(author.member_openid) || str(author.id)),
       username: str(author.username) || str(author.member_nickname) || '',
     },
   };
   try {
     const r = await callLocalPlugin(env, localEvent, o.timeoutMs || 4500);
-    return Object.assign({ via: 'local' }, r);
+    return Object.assign({ via: 'local', ctx }, r);
   } catch (e) {
-    return { via: 'offline', ignored: false, texts: [OFFLINE_TEXT], images: [], error: String((e && e.message) || e) };
+    return { via: 'offline', ignored: false, texts: [OFFLINE_TEXT], images: [], ctx, error: String((e && e.message) || e) };
   }
 }
 
@@ -121,7 +148,9 @@ export function splitReplyText(text, limit) {
  * result: { texts:[], images:[] }
  */
 export async function sendQqReplies(env, cfg, ctx, result) {
-  const groupOpenid = str(ctx && ctx.groupOpenid) || cfg.groupOpenid;
+  const isC2C = !!(ctx && ctx.c2c);
+  const openid = isC2C ? str(ctx.openid) : '';
+  const groupOpenid = isC2C ? '' : (str(ctx && ctx.groupOpenid) || cfg.groupOpenid);
   const msgId = str(ctx && ctx.msgId);
   const texts = Array.isArray(result && result.texts) ? result.texts : [];
   const images = Array.isArray(result && result.images) ? result.images : [];
@@ -135,10 +164,10 @@ export async function sendQqReplies(env, cfg, ctx, result) {
   let seq = 1;
   for (const job of limited) {
     if (job.kind === 'text') {
-      const r = await sendQqPassiveText(env, { cfg, groupOpenid, msgId, content: job.text, msgSeq: seq });
+      const r = await sendQqPassiveText(env, { cfg, c2c: isC2C, openid, groupOpenid, msgId, content: job.text, msgSeq: seq });
       sent.push({ kind: 'text', ok: !!r.ok, error: r.error || '', id: r.id || '' });
     } else {
-      const r = await sendQqPassiveImage(env, { cfg, groupOpenid, msgId, imageUrl: job.url, msgSeq: seq });
+      const r = await sendQqPassiveImage(env, { cfg, c2c: isC2C, openid, groupOpenid, msgId, imageUrl: job.url, msgSeq: seq });
       sent.push({ kind: 'image', ok: !!r.ok, error: r.error || '', id: r.id || '' });
     }
     seq += 1;

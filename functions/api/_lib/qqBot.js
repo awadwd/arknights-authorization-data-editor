@@ -865,17 +865,19 @@ export async function sendQqPassiveText(env, opts) {
   const o = opts || {};
   const q = o.cfg || await resolveQqConfig(env);
   if (!q.appSecret) return { ok: false, error: 'missing_app_secret' };
-  const groupOpenid = str(o.groupOpenid) || q.groupOpenid;
+  const isC2C = !!o.c2c;
+  const target = isC2C ? (str(o.openid) || str(o.groupOpenid)) : (str(o.groupOpenid) || q.groupOpenid);
   const msgId = str(o.msgId);
   const content = str(o.content);
-  if (!groupOpenid) return { ok: false, error: 'missing_group_openid' };
+  if (!target) return { ok: false, error: isC2C ? 'missing_user_openid' : 'missing_group_openid' };
   if (!msgId) return { ok: false, error: 'missing_msg_id' };
   if (!content) return { ok: false, error: 'empty_text' };
   const tk = await getQqAccessToken(env, q, !!o.forceToken);
   if (!tk.token) return { ok: false, error: tk.error };
   const body = { content: content.slice(0, 2000), msg_type: 0, msg_id: msgId, msg_seq: Number(o.msgSeq) || 1 };
+  const base = isC2C ? 'users' : 'groups';
   try {
-    const r = await fetchWithTimeout(`${API_BASE}/v2/groups/${encodeURIComponent(groupOpenid)}/messages`, {
+    const r = await fetchWithTimeout(`${API_BASE}/v2/${base}/${encodeURIComponent(target)}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `QQBot ${tk.token}`, 'X-Union-Appid': q.appId },
       body: JSON.stringify(body),
@@ -890,23 +892,25 @@ export async function sendQqPassiveText(env, opts) {
   }
 }
 
-/** 被动回复（QQ 群）一张 URL 图片：先 /files 上传拿 file_info，再以 msg_type=7 + msg_id 发送 */
+/** 被动回复一张 URL 图片（群聊/单聊）：先 /files 上传拿 file_info，再以 msg_type=7 + msg_id 发送 */
 export async function sendQqPassiveImage(env, opts) {
   const o = opts || {};
   const q = o.cfg || await resolveQqConfig(env);
   if (!q.appSecret) return { ok: false, error: 'missing_app_secret' };
-  const groupOpenid = str(o.groupOpenid) || q.groupOpenid;
+  const isC2C = !!o.c2c;
+  const target = isC2C ? (str(o.openid) || str(o.groupOpenid)) : (str(o.groupOpenid) || q.groupOpenid);
   const msgId = str(o.msgId);
   const src = str(o.imageUrl);
-  if (!groupOpenid) return { ok: false, error: 'missing_group_openid' };
+  if (!target) return { ok: false, error: isC2C ? 'missing_user_openid' : 'missing_group_openid' };
   if (!msgId) return { ok: false, error: 'missing_msg_id' };
   if (!/^https?:\/\//i.test(src)) return { ok: false, error: 'bad_image_url' };
   const tk = await getQqAccessToken(env, q, !!o.forceToken);
   if (!tk.token) return { ok: false, error: tk.error };
-  const gid = encodeURIComponent(groupOpenid);
+  const base = isC2C ? 'users' : 'groups';
+  const targetId = encodeURIComponent(target);
   const headers = { 'Content-Type': 'application/json', Authorization: `QQBot ${tk.token}`, 'X-Union-Appid': q.appId };
   try {
-    const upRes = await fetchWithTimeout(`${API_BASE}/v2/groups/${gid}/files`, {
+    const upRes = await fetchWithTimeout(`${API_BASE}/v2/${base}/${targetId}/files`, {
       method: 'POST', headers,
       body: JSON.stringify({ file_type: 1, url: src, srv_send_msg: false }),
     }, 20000);
@@ -915,7 +919,7 @@ export async function sendQqPassiveImage(env, opts) {
     try { up = JSON.parse(upRaw); } catch (e) { up = null; }
     const fileInfo = up && up.file_info;
     if (!upRes.ok || !fileInfo) return { ok: false, error: `passive_img_upload:${upRes.status}:${String(upRaw).slice(0, 160)}` };
-    const r = await fetchWithTimeout(`${API_BASE}/v2/groups/${gid}/messages`, {
+    const r = await fetchWithTimeout(`${API_BASE}/v2/${base}/${targetId}/messages`, {
       method: 'POST', headers,
       body: JSON.stringify({ msg_type: 7, media: { file_info: fileInfo }, msg_id: msgId, msg_seq: Number(o.msgSeq) || 1 }),
     }, REQUEST_TIMEOUT_MS);
