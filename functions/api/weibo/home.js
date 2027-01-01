@@ -60,6 +60,21 @@ export async function onRequest(context) {
   });
   let activities = [];
   try { activities = await buildActivities(env, now, { store }); } catch (e) { activities = []; }
+  // 顺手做一次「机会式」采集+推送（后台 waitUntil，不阻塞响应；5 分钟内最多一次）。
+  // 定时任务偶尔延迟时，只要有人打开小程序/桌面端也能尽快把新博文送到 QQ 群。
+  try {
+    if (context.waitUntil && env && env.AUTH_STORE) {
+      context.waitUntil((async () => {
+        try {
+          const last = Number(await env.AUTH_STORE.get('weibo:opp:at')) || 0;
+          if (last && now - last < 300000) return;
+          await env.AUTH_STORE.put('weibo:opp:at', String(now), { expirationTtl: 600 });
+          const { runWeiboPipeline } = await import('../_lib/weiboCrawl.js');
+          await runWeiboPipeline(env, { now });
+        } catch (e) { /* 机会式触发失败不影响首页 */ }
+      })());
+    }
+  } catch (e) { /* ignore */ }
   return new Response(JSON.stringify({
     ok: true,
     updatedAt: store.updatedAt,

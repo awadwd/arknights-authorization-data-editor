@@ -26,8 +26,120 @@ const API_BASE = 'https://api.sgroup.qq.com';
 const TOKEN_KEY = 'qqbot:token';
 const LAST_KEY = 'qqbot:last';
 const REQUEST_TIMEOUT_MS = 8000;
+const FEED_KEY = 'weibo:qq:feed';
+const FEED_TTL_MS = 7 * 24 * 3600 * 1000;
+const FEED_MAX = 100;
+// 首次采集到的博文最多补推 36 小时内的（覆盖服务停机/首次部署），更早的不补，避免灌水
+const FRESH_WINDOW_MS = 36 * 3600 * 1000;
+// 单次 tick 最多占用约 22 秒；多篇待推时先把旧的发完，剩下的留给下一次定时触发
+const PUSH_BUDGET_MS = 22000;
 
 function str(v) { return String(v == null ? '' : v).trim(); }
+
+function emptyFeed() { return { updatedAt: 0, posts: [] }; }
+
+/** 读取 QQ 推送专用收件箱（weibo:qq:feed）：保存全部近期官博（不限置顶/上新），未推的 pushedAt=0 */
+export async function readQqFeed(env) {
+  if (!env || !env.AUTH_STORE) return emptyFeed();
+  try {
+    const raw = await env.AUTH_STORE.get(FEED_KEY);
+    if (!raw) return emptyFeed();
+    const d = JSON.parse(raw);
+    return { updatedAt: Number(d.updatedAt) || 0, posts: Array.isArray(d.posts) ? d.posts : [] };
+  } catch (e) { return emptyFeed(); }
+}
+
+export async function writeQqFeed(env, feed) {
+  if (!env || !env.AUTH_STORE) return false;
+  try {
+    feed.updatedAt = Date.now();
+    await env.AUTH_STORE.put(FEED_KEY, JSON.stringify(feed));
+    return true;
+  } catch (e) { return false; }
+}
+
+function cleanFeedPics(v) {
+  const out = [];
+  for (const u of (Array.isArray(v) ? v : [])) {
+    const s = str(u);
+    if (s && /^https?:\/\//i.test(s) && !out.includes(s)) out.push(s);
+  }
+  return out.slice(0, 24);
+}
+
+/**
+ * 把一次抓取到的全部博文并入 QQ 收件箱。
+ * - 以 mid 去重；已推过的（pushedAt>0）只更新正文/配图，不会重复推
+ * - 旧版主存档 weibo:home 里 notified.qq=true 的博文视为已推（迁移时避免重复推）
+ * - 只保留 7 天内的记录；已推记录留 3 天
+ */
+export async function mergeQqFeed(env, posts, nowMs, opts) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const o = opts || {};
+  const feed = await readQqFeed(env);
+  const map = new Map();
+  for (const p of feed.posts) { if (p && p.mid) map.set(String(p.mid), p); }
+  const legacyMap = new Map();
+  for (const sp of ((o.store && o.store.posts) || [])) { if (sp && sp.mid) legacyMap.set(String(sp.mid), sp); }
+  let added = 0, updated = 0;
+  for (const raw of (Array.isArray(posts) ? posts : [])) {
+    if (!raw) continue;
+    const mid = str(raw.mid || raw.mblogid);
+    const text = str(raw.text);
+    if (!mid || !text) continue;
+    const pics = cleanFeedPics(raw.pics);
+    const createdAt = Number(raw.createdAt) || 0;
+    const old = map.get(mid);
+    if (old) {
+      let changed = false;
+      if (old.text !== text) { old.text = text; changed = true; }
+      if (JSON.stringify(old.pics || []) !== JSON.stringify(pics)) { old.pics = pics; changed = true; }
+      if (raw.actStart !== undefined && old.actStart !== (raw.actStart || '')) { old.actStart = raw.actStart || ''; changed = true; }
+      if (raw.actEnd !== undefined && old.actEnd !== (raw.actEnd || '')) { old.actEnd = raw.actEnd || ''; changed = true; }
+      if (old.isTop !== !!raw.isTop) { old.isTop = !!raw.isTop; changed = true; }
+      old.lastSeenAt = now;
+      if (changed) updated++;
+      continue;
+    }
+    const legacy = legacyMap.get(mid);
+    const legacyPushed = !!(legacy && legacy.notified && legacy.notified.qq);
+    map.set(mid, {
+      mid,
+      mblogid: str(raw.mblogid),
+      text,
+      pics,
+      createdAt,
+      link: str(raw.link),
+      actStart: str(raw.actStart),
+      actEnd: str(raw.actEnd),
+      isTop: !!raw.isTop,
+      isNew: !!raw.isNew,
+      firstSeenAt: now,
+      lastSeenAt: now,
+      pushedAt: legacyPushed ? (Number(legacy.firstSeenAt) || now) : 0,
+      pushMode: legacyPushed ? 'legacy' : '',
+      messageId: '',
+    });
+    added++;
+  }
+  const kept = [];
+  for (const p of map.values()) {
+    const created = Number(p.createdAt) || Number(p.firstSeenAt) || 0;
+    if (Number(p.pushedAt) > 0) {
+      if (now - Math.abs(Number(p.pushedAt)) <= 3 * 24 * 3600 * 1000) kept.push(p);
+    } else if (!p.pushedAt || now - created <= FEED_TTL_MS) {
+      kept.push(p);
+    }
+  }
+  kept.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  const cut = kept.slice(0, FEED_MAX);
+  const pruned = cut.length !== feed.posts.length || kept.length !== map.size;
+  if (added || updated || pruned || !feed.posts.length) {
+    feed.posts = cut;
+    await writeQqFeed(env, feed);
+  }
+  return { added, updated, pending: cut.filter((p) => p.text && !Number(p.pushedAt)).length, total: cut.length };
+}
 
 export async function resolveQqConfig(env, cfgIn) {
   let cfg = cfgIn;
@@ -192,11 +304,24 @@ async function probeImageSize(url) {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
         Referer: 'https://weibo.com/',
       },
-    }, 12000);
+    }, 6000);
     if (!r.ok && r.status !== 206) return null;
     const ab = await r.arrayBuffer();
     return parseImageSize(new Uint8Array(ab).subarray(0, 131072));
   } catch (e) { return null; }
+}
+
+const IMG_SIZE_CACHE = new Map();
+async function probeImageSizeCached(url) {
+  const key = str(url);
+  if (!key) return null;
+  if (IMG_SIZE_CACHE.has(key)) return IMG_SIZE_CACHE.get(key);
+  const size = await probeImageSize(key);
+  if (size && size.w && size.h) {
+    if (IMG_SIZE_CACHE.size > 400) IMG_SIZE_CACHE.clear();
+    IMG_SIZE_CACHE.set(key, size);
+  }
+  return size;
 }
 
 /** 长图海报判定：高/宽 >= 1.8（实测朝陇山信息长图 2.9~20，方形商品图/日期图 1.0） */
@@ -438,12 +563,17 @@ export async function buildWeiboMarkdown(post, q, opts) {
   const raw = [];
   const deferred = [];
   if (q && q.pushImages && q.maxImages > 0 && Array.isArray(post && post.pics)) {
-    for (const u of post.pics) {
+    // 并行探测图片尺寸（串行 9 张 × 超时会把一次推送拖到几十秒），结果带内存缓存
+    const cand = post.pics.slice(0, Math.max(q.maxImages, 12));
+    const sized = await Promise.all(cand.map(async (u) => {
+      const size = await probeImageSizeCached(u);
+      return size && size.w && size.h ? { url: u, w: size.w, h: size.h } : null;
+    }));
+    for (const it of sized) {
+      if (!it) continue;
       if (raw.length >= q.maxImages) break;
-      const size = await probeImageSize(u);
-      if (!size || !size.w || !size.h) continue;
-      if (size.h / size.w < LONG_IMAGE_MIN_RATIO) continue;
-      raw.push({ url: u, w: size.w, h: size.h });
+      if (it.h / it.w < LONG_IMAGE_MIN_RATIO) continue;
+      raw.push(it);
     }
   }
   const rows = layoutImageRows(raw);
@@ -546,9 +676,11 @@ export function isQqPushWorthy(post) {
 }
 
 /**
- * 推送未推送过的「上新/活动」博文到 QQ 群。
- * 只推：isNew 或带活动时间段、且 24 小时内发布/首次采集到的博文（避免开启开关时把历史博文全推一遍）。
- * opts: { force, test, msgId }
+ * 推送收件箱里所有未推过的官博到 QQ 群（按发布时间从旧到新，按时间预算分批，不丢也不重复）。
+ * - 收件箱由抓取任务调用 mergeQqFeed 写入，包含官博全部新博文（不再只限「上新/置顶」）
+ * - 每次只发 1 篇，发完立即落盘 pushedAt；网络/接口失败保留待推，下一次定时触发重试
+ * - 首次采集时早于 36 小时的旧博文直接标记跳过，不补发历史
+ * opts: { force, test, onlyMids, budgetMs }
  */
 export async function tickQqPush(env, nowMs, opts) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
@@ -564,8 +696,7 @@ export async function tickQqPush(env, nowMs, opts) {
   if (!q.appSecret) return { ok: false, skipped: 'missing_app_secret', sent: 0 };
   if (!q.groupOpenid) return { ok: false, skipped: 'missing_group_openid', sent: 0 };
 
-  // 并发互斥：两次采集同时跑会读到同一份未标记的快照，把同一批博文各推一遍（之前就踩过）。
-  // KV 非强一致，锁只是第一道闸；第二道是「发完文本立刻落盘 notified.qq 标记」。
+  // 并发互斥：两次任务同时跑会把同一条博文推两遍（KV 非强一致，锁 + 发完立即落盘双保险）
   const lockKey = 'qqbot:tick:lock';
   let lockHeld = false;
   if (env && env.AUTH_STORE) {
@@ -578,62 +709,71 @@ export async function tickQqPush(env, nowMs, opts) {
       lockHeld = true;
     } catch (e) { /* KV 异常不阻塞推送 */ }
   }
-  let store, dirty, results = [], throttled = false;
+  let feed = emptyFeed();
+  let results = [];
+  let throttled = false;
+  let dirty = false;
+  const startedAt = Date.now();
+  const budget = Number.isFinite(Number(o.budgetMs)) ? Number(o.budgetMs) : PUSH_BUDGET_MS;
   try {
-  store = await readWeibo(env);
-  dirty = pruneWeibo(store, now);
-  for (const post of store.posts) {
-    if (!post || throttled) continue;
-    const flags = post.notified || {};
-    // onlyMids：仅对指定博文试跑正式推送（跳过已有标记与新鲜度判断，照常走正式 Markdown 流程并落 notified）
+    feed = await readQqFeed(env);
     const only = Array.isArray(o.onlyMids) && o.onlyMids.length ? o.onlyMids.map(String) : null;
-    if (only) {
-      const hit = only.includes(String(post.mid)) || only.includes(String(post.mblogid));
-      if (!hit) continue;
-    }
-    if (flags.qq && !only) continue;
-    const isFresh = (Number(post.createdAt) || 0) > now - 24 * 3600 * 1000 || (Number(post.firstSeenAt) || 0) > now - 24 * 3600 * 1000;
-    const interesting = isQqPushWorthy(post);
-    if (!only && (!isFresh || !interesting)) {
-      // 老博文 / 普通博文直接标成已处理，避免下次再判断
-      post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
-      dirty = true;
-      continue;
-    }
-    // 优先用 Markdown 把「文字 + 长图」放进同一条气泡；失败（例如未开通 markdown 权限）再回退老的文字+逐张图片
-    const md = await buildWeiboMarkdown(post, q, {});
-    const mdr = await sendQqGroupMarkdown(env, md.content, { cfg });
-    const mdOk = !!mdr.ok;
-    const r = mdOk ? { ok: true, parts: [{ ok: true }] } : await sendQqPostText(env, formatWeiboForQq(post), { cfg });
-    const row = { mid: post.mid, ok: !!r.ok, error: r.error || '', markdown: mdOk };
-    if (!mdOk && mdr.error) row.mdError = mdr.error;
-    results.push(row);
-    if (r.ok) {
-      post.notified = Object.assign({ pre: false, on: false, after: false }, flags, { qq: true });
-      dirty = true;
-      // 发完文本立刻把 notified.qq 写进 KV（不等配图发完）：否则推图耗时长，并发 tick 会重复发
-      try { await writeWeibo(env, store); dirty = false; } catch (e) { /* 留到最后再写 */ }
-      // Markdown 已把比例合适的长图内联在同一条里；超长图（高/宽 > 3）紧跟文字气泡单独发图片消息；
-      // 回退路径才走老的「全部长图逐张发」
-      let imgs;
-      if (mdOk) {
-        const def = await sendQqUrlImages(env, md.deferred, { cfg });
-        imgs = { images: md.images + def.images, imagesSkipped: 0, imageError: def.imageError || '' };
-      } else {
-        imgs = await sendQqPostImages(env, post, q, { cfg });
+    const pending = (feed.posts || []).filter((p) => p && p.text && (only || !Number(p.pushedAt)));
+    pending.sort((a, b) => (Number(a.createdAt) || Number(a.firstSeenAt) || 0) - (Number(b.createdAt) || Number(b.firstSeenAt) || 0));
+    for (const post of pending) {
+      if (throttled) break;
+      if (only && !only.includes(String(post.mid)) && !only.includes(String(post.mblogid))) continue;
+      if (!only) {
+        const created = Number(post.createdAt) || Number(post.firstSeenAt) || 0;
+        if (created && now - created > FRESH_WINDOW_MS) {
+          post.pushedAt = -1;
+          post.pushMode = 'skipped-old';
+          post.skippedAt = now;
+          dirty = true;
+          continue;
+        }
+        if (Date.now() - startedAt > budget) break; // 剩余的下一次触发继续发
       }
-      const last = results[results.length - 1];
-      last.images = imgs.images;
-      if (imgs.imagesSkipped) last.imagesSkipped = imgs.imagesSkipped;
-      if (imgs.imageError) last.imageError = imgs.imageError;
-      if (post !== store.posts[store.posts.length - 1]) await new Promise((res) => setTimeout(res, 600));
-    } else {
-      // 配置/网络类错误：本轮停手，下次再试（避免刷接口）
-      throttled = true;
+      const md = await buildWeiboMarkdown(post, q, {});
+      const mdr = await sendQqGroupMarkdown(env, md.content, { cfg });
+      const mdOk = !!mdr.ok;
+      const r = mdOk ? { ok: true } : await sendQqPostText(env, formatWeiboForQq(post), { cfg });
+      const row = { mid: post.mid, ok: !!r.ok, error: r.error || '', markdown: mdOk, inlineImages: md.images };
+      if (!mdOk && mdr.error) row.mdError = mdr.error;
+      if (r.ok) {
+        post.pushedAt = now;
+        post.pushMode = mdOk ? 'markdown' : 'text';
+        post.messageId = (mdr && mdr.id) || '';
+        dirty = true;
+        // 发完立刻落盘 pushedAt：后续配图再慢也不会重复发送
+        await writeQqFeed(env, feed);
+        dirty = false;
+        let imgs = { images: md.images, imagesSkipped: 0, imageError: '' };
+        if (mdOk) {
+          const def = await sendQqUrlImages(env, md.deferred, { cfg });
+          imgs = { images: md.images + def.images, imagesSkipped: 0, imageError: def.imageError || '' };
+        } else {
+          imgs = await sendQqPostImages(env, post, q, { cfg });
+        }
+        row.images = imgs.images;
+        if (imgs.imagesSkipped) row.imagesSkipped = imgs.imagesSkipped;
+        if (imgs.imageError) row.imageError = imgs.imageError;
+        if (Date.now() - startedAt < budget) await new Promise((res) => setTimeout(res, 600));
+      } else {
+        // 网络/接口失败：保留待推，下一次定时触发重试；本轮先停手避免刷接口
+        throttled = true;
+      }
+      results.push(row);
     }
-  }
-  if (dirty) await writeWeibo(env, store);
-  return { ok: results.every((r) => r.ok), sent: results.filter((r) => r.ok).length, results, error: results.find((r) => !r.ok) ? results.find((r) => !r.ok).error : '' };
+    if (dirty) await writeQqFeed(env, feed);
+    const left = (feed.posts || []).filter((p) => p && p.text && Number(p.pushedAt) === 0).length;
+    return {
+      ok: results.every((r) => r.ok),
+      sent: results.filter((r) => r.ok).length,
+      pending: left,
+      results,
+      error: results.find((r) => !r.ok) ? results.find((r) => !r.ok).error : '',
+    };
   } finally {
     if (lockHeld) { try { await env.AUTH_STORE.delete(lockKey); } catch (e) { /* ignore */ } }
   }
@@ -716,4 +856,4 @@ export async function tickQqPushTest(env, nowMs, opts) {
   return { ok: results.every((r) => r.ok), test: true, sent: results.filter((r) => r.ok).length, results };
 }
 
-export default { tickQqPush, tickQqPushTest, sendQqGroupText, sendQqGroupImage, sendQqGroupMarkdown, sendQqGroupCard, buildWeiboCard, buildWeiboMarkdown, formatWeiboForQq, splitQqText, resolveQqConfig, getQqAccessToken, readQqLast, isQqPushWorthy };
+export default { tickQqPush, tickQqPushTest, sendQqGroupText, sendQqGroupImage, sendQqGroupMarkdown, sendQqGroupCard, buildWeiboCard, buildWeiboMarkdown, formatWeiboForQq, splitQqText, resolveQqConfig, getQqAccessToken, readQqLast, readQqFeed, mergeQqFeed, isQqPushWorthy };

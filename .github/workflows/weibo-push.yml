@@ -1,11 +1,12 @@
 name: Weibo Reminder Push
 
-# 每 30 分钟让服务端检查一次微博博文时间点（前 12h / 到点 / 后 12h），
+# 每 10 分钟让服务端采集一次微博并检查推送（GitHub Actions 的 schedule 可能被延迟，
+# 主要定时靠 Cloudflare Worker cron；这里作为备份）。
 # 命中窗口且有新阶段 → PushPlus 推送。服务端自带 5 分钟节流与去重标记。
 # 需要配置仓库 Secret：SYNC_TOKEN（与后台同步令牌一致）；未配置时接口按公开触发处理。
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '7-57/10 * * * *'
   workflow_dispatch:
 
 concurrency:
@@ -24,15 +25,15 @@ jobs:
           BASE="https://arknightsauthorizationseriesdata-editor.pages.dev"
           if [ -n "$SYNC_TOKEN" ]; then
             echo "--- crawl"
-            curl -sS -m 25 -X POST "$BASE/api/weibo/crawl" -H "X-Sync-Token: $SYNC_TOKEN" -H "Content-Type: application/json" -d '{}' || true
+            curl -sS -m 55 -X POST "$BASE/api/weibo/crawl?push=0" -H "X-Sync-Token: $SYNC_TOKEN" -H "Content-Type: application/json" -d '{}' || true
             echo
             echo "--- push"
-            curl -sS -m 25 -X POST "$BASE/api/weibo/push" -H "X-Sync-Token: $SYNC_TOKEN" -H "Content-Type: application/json" -d '{}'
+            curl -sS -m 55 -X POST "$BASE/api/weibo/push" -H "X-Sync-Token: $SYNC_TOKEN" -H "Content-Type: application/json" -d '{}'
           else
             echo "--- crawl"
-            curl -sS -m 25 -X POST "$BASE/api/weibo/crawl" -H "Content-Type: application/json" -d '{}' || true
+            curl -sS -m 55 -X POST "$BASE/api/weibo/crawl?push=0" -H "Content-Type: application/json" -d '{}' || true
             echo
             echo "--- push"
-            curl -sS -m 25 -X POST "$BASE/api/weibo/push" -H "Content-Type: application/json" -d '{}'
+            curl -sS -m 55 -X POST "$BASE/api/weibo/push" -H "Content-Type: application/json" -d '{}'
           fi
           echo

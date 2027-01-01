@@ -10,7 +10,7 @@ import { getAppConfig } from '../_lib/appConfig.js';
 import { collectTokenStatus } from '../_lib/collectAuth.js';
 import { resolvePushToken } from '../_lib/pushplus.js';
 import { loadBoxData } from '../_lib/boxData.js';
-import { resolveQqConfig, readQqLast } from '../_lib/qqBot.js';
+import { resolveQqConfig, readQqLast, readQqFeed } from '../_lib/qqBot.js';
 import { crawlWeibo } from '../_lib/weiboCrawl.js';
 import { rangeState, parseDateToTs, bjDate } from '../_lib/activities.js';
 
@@ -130,6 +130,18 @@ export async function onRequest(context) {
       })(),
       weiboCookieConfigured: !!(cfg && cfg.weibo && cfg.weibo.cookie) || !!(env && env.WEIBO_COOKIE),
       autoCrawl: !(cfg && cfg.weibo && cfg.weibo.autoCrawl === false),
+      qqFeed: await (async () => {
+        try {
+          const f = await readQqFeed(env);
+          const list = f.posts || [];
+          return {
+            updatedAt: f.updatedAt || 0,
+            total: list.length,
+            pending: list.filter((p) => p && p.text && Number(p.pushedAt) === 0).length,
+            recent: list.slice(0, 8).map((p) => ({ mid: p.mid, createdAt: p.createdAt || 0, pushedAt: p.pushedAt || 0, pushMode: p.pushMode || '', title: String(p.text || '').replace(/\s+/g, ' ').slice(0, 32) })),
+          };
+        } catch (e) { return null; }
+      })(),
     });
   }
 

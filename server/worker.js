@@ -35,9 +35,24 @@ async function callEditor(env, path, body) {
   }
 }
 
+async function runWeibo(env) {
+  // 先采集入库（不推），再单独触发推送：两个请求各管一段，单个请求不会因为「抓取+推图」过长被掐断
+  const crawl = await callEditor(env, '/api/weibo/crawl?push=0', {});
+  const push = await callEditor(env, '/api/weibo/push', {});
+  return { crawl, push };
+}
+
 export default {
   async scheduled(event, env, ctx) {
     const cron = (event && event.cron) || '';
+
+    // 每 5 分钟：微博采集 + QQ 群推送（博文刚发出几分钟内就推，不再等 GitHub Actions）
+    if (cron === '*/5 * * * *') {
+      const r = await runWeibo(env);
+      console.log('cron', cron, JSON.stringify(r).slice(0, 900));
+      return r;
+    }
+
     const jobs = [];
 
     jobs.push(callEditor(env, '/api/admin/sync', {}));
@@ -46,8 +61,11 @@ export default {
     // 该继续就跑几页；撞到千岛限流会自动退避、记下 nextRunAt，下个周期接着抓剩下的。
     jobs.push(callEditor(env, '/api/prices?action=crawl-step', {}));
 
+    // 兜底：即使 Worker 上还没同步部署 */5 的新版本，30 分钟这里也补一次微博抓取
+    jobs.push(runWeibo(env));
+
     const results = await Promise.all(jobs);
-    console.log('cron', cron, JSON.stringify(results).slice(0, 800));
+    console.log('cron', cron, JSON.stringify(results).slice(0, 900));
     return results;
   },
 

@@ -24,6 +24,12 @@ export async function onRequest(context) {
   if (cfg && cfg.weibo && cfg.weibo.autoCrawl === false && new URL(request.url).searchParams.get('force') !== '1') {
     return json({ ok: false, skipped: 'autoCrawl-off' }, 200);
   }
-  const result = await crawlWeibo(env, Date.now(), { cfg, diag: new URL(request.url).searchParams.get('diag') === '1' });
+  const sp = new URL(request.url).searchParams;
+  const result = await crawlWeibo(env, Date.now(), {
+    cfg,
+    diag: sp.get('diag') === '1',
+    // push=0：只采集入库并写 QQ 收件箱，不在这里推（由后续 /api/weibo/push 单独推，避免单次请求过长被掐断）
+    skipPush: sp.get('push') === '0',
+  });
   return json(result, 200);
 }

@@ -165,7 +165,14 @@ async function handle(context, extra) {
     machine: !!auth.machine,
     triggeredBy: auth.machine ? 'scheduler' : auth.username,
   });
-  return json({ success: true, status });
+  // 现有 Cloudflare Worker 的 30 分钟 cron 会打这个接口：顺手驱动一次微博采集+推送，
+  // 这样即使 GitHub Actions 的 schedule 被延迟几小时，QQ 群也能保持最多 ~30 分钟延迟。
+  let weibo = null;
+  try {
+    const { runWeiboPipeline } = await import('../_lib/weiboCrawl.js');
+    weibo = await runWeiboPipeline(env, {});
+  } catch (e) { weibo = { error: String((e && e.message) || e) }; }
+  return json({ success: true, status, weibo });
 }
 
 export async function onRequestPost(context) {

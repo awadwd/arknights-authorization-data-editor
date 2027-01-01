@@ -12,7 +12,7 @@ import { getAppConfig } from './appConfig.js';
 import { mergeWeibo, readWeibo } from './weiboStore.js';
 import { detectActivityRange } from './weiboTime.js';
 import { tickWeiboPush } from './weiboPush.js';
-import { tickQqPush } from './qqBot.js';
+import { tickQqPush, mergeQqFeed } from './qqBot.js';
 
 const UID = '6441489862';
 const AJAX_URL = `https://weibo.com/ajax/statuses/mymblog?uid=${UID}&page=1&feature=0`;
@@ -84,7 +84,7 @@ function isInterestingText(text) {
  *  longTexts: { [mblogid|mid]: 全文纯文本 } —— mymblog 的 text/text_raw 对长文只给前 ~140 字，
  *  长文必须用 /ajax/statuses/longtext 补全，否则入库的就是被截断的半截话。
  *  picOverrides: { [mid]: pics[] } —— >9 图博文由详情接口补齐的全量图片列表。 */
-export function mapMymblogList(list, nowMs, longTexts, picOverrides) {
+export function mapMymblogAll(list, nowMs, longTexts, picOverrides) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const lt = longTexts && typeof longTexts === 'object' ? longTexts : {};
   const po = picOverrides && typeof picOverrides === 'object' ? picOverrides : {};
@@ -101,19 +101,26 @@ export function mapMymblogList(list, nowMs, longTexts, picOverrides) {
     const isTop = !!(item.isTop || item.is_top || item.title && /置顶/.test(str(item.title.text)));
     const act = detectActivityRange(text, now);
     const isNew = isInterestingText(text);
-    if (!isTop && !isNew && !act) continue;
     posts.push({
       mid,
       mblogid,
       text,
-      pics: po[mid] || picsOf(item),
+      pics: po[mid] || po[mblogid] || picsOf(item),
       createdAt: parseCreatedAt(item.created_at || item.createdAt),
       isTop,
       isNew,
+      actStart: act ? act.startDate : '',
+      actEnd: act ? act.endDate : '',
       link: mblogid ? `https://weibo.com/${UID}/${mblogid}` : `https://weibo.com/${UID}/${mid}`,
     });
   }
   return posts;
+}
+
+/** 主存档（客户端/首页用）：只保留置顶 / 【上新】·活动类 / 带活动时间段 */
+export function mapMymblogList(list, nowMs, longTexts, picOverrides) {
+  return mapMymblogAll(list, nowMs, longTexts, picOverrides)
+    .filter((p) => p.isTop || p.isNew || (p.actStart && p.actEnd));
 }
 
 async function fetchWithTimeout(url, opts, ms) {
@@ -267,6 +274,25 @@ async function collectLongTexts(list, cookie, diag) {
  *   { ok:true, stats, postsAdded, updatedAt } 或 { ok:false, skipped:'no-cookie' } 或 { ok:false, error }
  */
 export async function crawlWeibo(env, nowMs, opts) {
+  const o = opts || {};
+  let held = false;
+  if (env && env.AUTH_STORE && !o.noLock) {
+    try {
+      const prev = Number(await env.AUTH_STORE.get('weibo:crawl:lock')) || 0;
+      const t = Number.isFinite(nowMs) ? nowMs : Date.now();
+      if (prev && t - prev < 90000) return { ok: true, skipped: 'locked' };
+      await env.AUTH_STORE.put('weibo:crawl:lock', String(t), { expirationTtl: 120 });
+      held = true;
+    } catch (e) { /* 锁异常不阻塞抓取 */ }
+  }
+  try {
+    return await crawlWeiboInner(env, nowMs, opts);
+  } finally {
+    if (held) { try { await env.AUTH_STORE.delete('weibo:crawl:lock'); } catch (e) { /* ignore */ } }
+  }
+}
+
+async function crawlWeiboInner(env, nowMs, opts) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const o = opts || {};
   const cookie = await resolveWeiboCookie(env, o.cfg);
@@ -297,14 +323,22 @@ export async function crawlWeibo(env, nowMs, opts) {
   const diag = o.diag ? [] : null;
   const longTexts = await collectLongTexts(list, cookie, diag);
   const picOverrides = await collectPicExtras(list, cookie, diag);
-  const posts = mapMymblogList(list, now, longTexts, picOverrides);
+  const allPosts = mapMymblogAll(list, now, longTexts, picOverrides);
+  const posts = allPosts.filter((p) => p.isTop || p.isNew || (p.actStart && p.actEnd));
   // 补修历史入库时被截断的旧博文：它们可能已不在第 1 页里，按 mblogid 单独拉一次全文 / 全量配图
   // （发完文本后「发完文本立刻落盘」的旧帖不会被再次覆盖，所以要在采集端主动修）
-  try {
+  let doRepair = true;
+  if (env && env.AUTH_STORE) {
+    try {
+      const lastRepair = Number(await env.AUTH_STORE.get('weibo:repairAt')) || 0;
+      if (lastRepair && now - lastRepair < 6 * 3600 * 1000) doRepair = false;
+      else await env.AUTH_STORE.put('weibo:repairAt', String(now), { expirationTtl: 86400 });
+    } catch (e) { /* 读不到节流标记就照常检查 */ }
+  }
+  if (doRepair) try {
     const oldStore = await readWeibo(env);
-    let fixed = 0;
+    const textCands = [], picCands = [];
     for (const sp of (oldStore.posts || [])) {
-      if (fixed >= 5) break;
       if (!sp || !sp.mblogid || !sp.text) continue;
       if (posts.some((p) => p.mblogid === sp.mblogid || p.mid === sp.mid)) continue;
       const t = str(sp.text);
@@ -313,12 +347,19 @@ export async function crawlWeibo(env, nowMs, opts) {
       // 疑似配图被截：旧版 picsOf 写死 slice(0,9)，9 张只是微博九宫格上限，不代表全部
       const needPics = Array.isArray(sp.pics) && sp.pics.length === 9;
       if (!needText && !needPics) continue;
+      if (needText) textCands.push({ sp, needText, needPics, t });
+      else picCands.push({ sp, needText, needPics, t });
+    }
+    const cands = textCands.concat(picCands).slice(0, 5);
+    // 并行补修（修复只每 6 小时最多跑一次；并行把最坏耗时从 5×6s 压到 ~6s）
+    const repaired = await Promise.all(cands.map(async (c) => {
+      const { sp, needText, needPics, t } = c;
       const next = Object.assign({}, sp);
       let changed = false;
       if (needText) {
         const full = await fetchLongText(sp.mblogid, str(sp.mid), cookie);
         if (full && full.length > t.length) {
-          next.text = full; changed = true; fixed += 1;
+          next.text = full; changed = true;
           if (diag) diag.push({ id: sp.mblogid, repaired: true, from: t.length, to: full.length });
         }
       }
@@ -326,18 +367,38 @@ export async function crawlWeibo(env, nowMs, opts) {
         const detail = await fetchStatusDetail(sp.mblogid, str(sp.mid), cookie);
         const fullPics = detail ? picsOf(detail) : [];
         if (fullPics.length > sp.pics.length) {
-          next.pics = fullPics; changed = true; fixed += 1;
+          next.pics = fullPics; changed = true;
           if (diag) diag.push({ id: sp.mblogid, picsRepaired: true, from: sp.pics.length, to: fullPics.length });
         }
       }
-      if (changed) posts.push(next);
-    }
+      return changed ? next : null;
+    }));
+    for (const p of repaired) { if (p) posts.push(p); }
   } catch (e) { /* 补修失败不影响正常抓取 */ }
   const { store, stats } = await mergeWeibo(env, { posts }, now, { noticeCode: o.noticeCode || '' });
+  // QQ 推送收件箱：收录本页全部博文（不限置顶/上新），由 tickQqPush 按时间顺序逐条推、发完即落盘
+  let qqFeed = null;
+  try { qqFeed = await mergeQqFeed(env, allPosts, now, { store }); } catch (e) { qqFeed = null; }
   let push = null, qq = null;
-  try { push = await tickWeiboPush(env, now); } catch (e) { push = null; }
-  try { qq = await tickQqPush(env, now); } catch (e) { qq = null; }
-  return { ok: true, updatedAt: store.updatedAt, scanned: posts.length, stats, push, qq, diag: diag || undefined };
+  if (!o.skipPush) {
+    try { push = await tickWeiboPush(env, now); } catch (e) { push = null; }
+    try { qq = await tickQqPush(env, now); } catch (e) { qq = null; }
+  }
+  return { ok: true, updatedAt: store.updatedAt, scanned: posts.length, scannedAll: allPosts.length, stats, qqFeed, push, qq, diag: diag || undefined };
 }
 
-export default { crawlWeibo, mapMymblogList, resolveWeiboCookie };
+/** 采集 + 推送（先写完收件箱再分别推 PushPlus / QQ，任一步失败不影响另一步） */
+export async function runWeiboPipeline(env, opts) {
+  const o = opts || {};
+  const now = Number.isFinite(o.now) ? o.now : Date.now();
+  let crawl = null;
+  try { crawl = await crawlWeibo(env, now, { skipPush: true, cfg: o.cfg }); }
+  catch (e) { crawl = { ok: false, error: String((e && e.message) || e) }; }
+  if (!crawl || !crawl.ok) return { crawl };
+  let push = null, qq = null;
+  try { push = await tickWeiboPush(env, now); } catch (e) { push = null; }
+  try { qq = await tickQqPush(env, now); } catch (e) { qq = { ok: false, error: String((e && e.message) || e) }; }
+  return { crawl, push, qq };
+}
+
+export default { crawlWeibo, mapMymblogAll, mapMymblogList, resolveWeiboCookie };
