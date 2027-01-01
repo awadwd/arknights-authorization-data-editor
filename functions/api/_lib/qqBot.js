@@ -856,4 +856,77 @@ export async function tickQqPushTest(env, nowMs, opts) {
   return { ok: results.every((r) => r.ok), test: true, sent: results.filter((r) => r.ok).length, results };
 }
 
-export default { tickQqPush, tickQqPushTest, sendQqGroupText, sendQqGroupImage, sendQqGroupMarkdown, sendQqGroupCard, buildWeiboCard, buildWeiboMarkdown, formatWeiboForQq, splitQqText, resolveQqConfig, getQqAccessToken, readQqLast, readQqFeed, mergeQqFeed, isQqPushWorthy };
+
+/**
+ * 被动回复（QQ 群，带 msg_id）：文本消息，msg_seq 由调用方递增（同一 msg_id 每条 seq 唯一）。
+ * 与主动推送共用 access_token 缓存；不写 last（避免把交互回复混进推送记录）。
+ */
+export async function sendQqPassiveText(env, opts) {
+  const o = opts || {};
+  const q = o.cfg || await resolveQqConfig(env);
+  if (!q.appSecret) return { ok: false, error: 'missing_app_secret' };
+  const groupOpenid = str(o.groupOpenid) || q.groupOpenid;
+  const msgId = str(o.msgId);
+  const content = str(o.content);
+  if (!groupOpenid) return { ok: false, error: 'missing_group_openid' };
+  if (!msgId) return { ok: false, error: 'missing_msg_id' };
+  if (!content) return { ok: false, error: 'empty_text' };
+  const tk = await getQqAccessToken(env, q, !!o.forceToken);
+  if (!tk.token) return { ok: false, error: tk.error };
+  const body = { content: content.slice(0, 2000), msg_type: 0, msg_id: msgId, msg_seq: Number(o.msgSeq) || 1 };
+  try {
+    const r = await fetchWithTimeout(`${API_BASE}/v2/groups/${encodeURIComponent(groupOpenid)}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `QQBot ${tk.token}`, 'X-Union-Appid': q.appId },
+      body: JSON.stringify(body),
+    }, REQUEST_TIMEOUT_MS);
+    const raw = await r.text();
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { data = null; }
+    if (r.ok && !(data && data.code && Number(data.code) !== 0)) return { ok: true, id: (data && data.id) || '' };
+    return { ok: false, error: `passive_text_failed:${r.status}:${String(raw).slice(0, 200)}` };
+  } catch (e) {
+    return { ok: false, error: 'passive_text_network:' + String((e && e.message) || e).slice(0, 120) };
+  }
+}
+
+/** 被动回复（QQ 群）一张 URL 图片：先 /files 上传拿 file_info，再以 msg_type=7 + msg_id 发送 */
+export async function sendQqPassiveImage(env, opts) {
+  const o = opts || {};
+  const q = o.cfg || await resolveQqConfig(env);
+  if (!q.appSecret) return { ok: false, error: 'missing_app_secret' };
+  const groupOpenid = str(o.groupOpenid) || q.groupOpenid;
+  const msgId = str(o.msgId);
+  const src = str(o.imageUrl);
+  if (!groupOpenid) return { ok: false, error: 'missing_group_openid' };
+  if (!msgId) return { ok: false, error: 'missing_msg_id' };
+  if (!/^https?:\/\//i.test(src)) return { ok: false, error: 'bad_image_url' };
+  const tk = await getQqAccessToken(env, q, !!o.forceToken);
+  if (!tk.token) return { ok: false, error: tk.error };
+  const gid = encodeURIComponent(groupOpenid);
+  const headers = { 'Content-Type': 'application/json', Authorization: `QQBot ${tk.token}`, 'X-Union-Appid': q.appId };
+  try {
+    const upRes = await fetchWithTimeout(`${API_BASE}/v2/groups/${gid}/files`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ file_type: 1, url: src, srv_send_msg: false }),
+    }, 20000);
+    const upRaw = await upRes.text();
+    let up = null;
+    try { up = JSON.parse(upRaw); } catch (e) { up = null; }
+    const fileInfo = up && up.file_info;
+    if (!upRes.ok || !fileInfo) return { ok: false, error: `passive_img_upload:${upRes.status}:${String(upRaw).slice(0, 160)}` };
+    const r = await fetchWithTimeout(`${API_BASE}/v2/groups/${gid}/messages`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ msg_type: 7, media: { file_info: fileInfo }, msg_id: msgId, msg_seq: Number(o.msgSeq) || 1 }),
+    }, REQUEST_TIMEOUT_MS);
+    const raw = await r.text();
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { data = null; }
+    if (r.ok && !(data && data.code && Number(data.code) !== 0)) return { ok: true, id: (data && data.id) || '' };
+    return { ok: false, error: `passive_img_send:${r.status}:${String(raw).slice(0, 160)}` };
+  } catch (e) {
+    return { ok: false, error: 'passive_img_network:' + String((e && e.message) || e).slice(0, 120) };
+  }
+}
+
+export default { tickQqPush, tickQqPushTest, sendQqGroupText, sendQqGroupImage, sendQqGroupMarkdown, sendQqGroupCard, sendQqPassiveText, sendQqPassiveImage, buildWeiboCard, buildWeiboMarkdown, formatWeiboForQq, splitQqText, resolveQqConfig, getQqAccessToken, readQqLast, readQqFeed, mergeQqFeed, isQqPushWorthy };
