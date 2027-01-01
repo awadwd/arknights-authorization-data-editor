@@ -3,7 +3,7 @@
 //       → 回复文本/图片；本机不在线（隧道不通/超时）→ 直接回离线提示。
 import { resolveQqConfig, sendQqPassiveText, sendQqPassiveImage } from './qqBot.js';
 
-export const OFFLINE_TEXT = '当前服务不在线，请在在线后重试';
+export const OFFLINE_TEXT = '当前服务不在线，请在在线后重试\n点击右上角“三”进入群信息页面，下滑点击“群机器人”，状态栏显示“在线”即可使用';
 export const TUNNEL_KEY = 'qqbot:tunnel';
 export const LOCAL_TOKEN_KEY = 'qqbot:localToken';
 export const LAST_KEY = 'qqbot:webhook:last';
